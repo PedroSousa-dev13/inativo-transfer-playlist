@@ -63,6 +63,10 @@ impl<'a> YouTubeProvider<'a> {
         self.oauth.exchange_code(code).await.map(|_| ())
     }
 
+    pub async fn is_authorized(&self) -> bool {
+        self.oauth.authorized().await
+    }
+
     /// URL de consentimento, para a camada `interfaces` abrir na webview.
     async fn token(&self) -> Result<String, String> {
         self.oauth

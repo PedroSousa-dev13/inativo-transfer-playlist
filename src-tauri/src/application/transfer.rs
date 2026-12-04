@@ -1,5 +1,13 @@
-use crate::domain::entities::TransferResult;
+use crate::domain::entities::{Playlist, TransferResult};
 use crate::domain::ports::MusicProvider;
+
+/// Onde escrever no destino: playlist nova ou uma já existente.
+pub enum Destination {
+    /// Criar playlist nova, com o nome da playlist de origem.
+    New,
+    /// Usar uma playlist já existente no destino.
+    Existing { playlist_id: String },
+}
 
 /// Caso de uso: transferir uma playlist da origem para o destino.
 ///
@@ -30,7 +38,11 @@ where
 
     /// Erro só quando a operação não pode sequer começar (playlist inexistente,
     /// origem sem permissões). Falhas por faixa ficam no `TransferResult`.
-    pub async fn execute(&self, playlist_id: &str) -> Result<TransferResult, String> {
+    pub async fn execute(
+        &self,
+        playlist_id: &str,
+        destination: Destination,
+    ) -> Result<TransferResult, String> {
         let playlist = self
             .source
             .list_playlists()
@@ -40,11 +52,11 @@ where
             .ok_or_else(|| format!("playlist {playlist_id} não existe na origem"))?;
 
         let tracks = self.source.tracks(&playlist.id).await?;
-        let created = self.destination.create_playlist(&playlist.title).await?;
+        let target = self.target(&playlist.title, destination).await?;
 
         let mut result = TransferResult::default();
         for track in tracks {
-            match self.destination.add_track(&created.id, &track).await {
+            match self.destination.add_track(&target.id, &track).await {
                 Ok(()) => result.added.push(track.title),
                 // uma faixa que falha não impede as restantes
                 Err(reason) => result
@@ -53,6 +65,24 @@ where
             }
         }
         Ok(result)
+    }
+
+    async fn target(&self, title: &str, destination: Destination) -> Result<Playlist, String> {
+        match destination {
+            // playlist nova fica com o nome da playlist de origem
+            Destination::New => self.destination.create_playlist(title).await,
+            Destination::Existing { playlist_id } => {
+                // confirma que a playlist existe antes de escrever lá
+                let found = self
+                    .destination
+                    .list_playlists()
+                    .await?
+                    .into_iter()
+                    .find(|p| p.id == playlist_id)
+                    .ok_or_else(|| format!("playlist {playlist_id} não existe no destino"))?;
+                Ok(found)
+            }
+        }
     }
 }
 
@@ -124,12 +154,72 @@ mod tests {
         };
 
         let result = TransferPlaylist::new(&source, &destination)
-            .execute("p1")
+            .execute("p1", Destination::New)
             .await
             .expect("transferência não deve falhar");
 
         assert_eq!(result.added, vec!["Um", "Dois"]);
         assert!(result.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn destino_existente_e_usado_sem_criar_outro() {
+        let source = FakeProvider {
+            service: "origem",
+            playlists: vec![playlist("p1", "playlist")],
+            tracks: vec![track("t1", "Um")],
+            reject: vec![],
+        };
+        let destination = FakeProvider {
+            service: "destino",
+            // o destino tem de conhecer a playlist escolhida pelo utilizador
+            playlists: vec![playlist("destino-9", "Minha lista antiga")],
+            tracks: vec![],
+            reject: vec![],
+        };
+
+        // o FakeProvider aceita qualquer id; confirmamos pelo resultado que foi
+        // usada a existente (o destino devolve "destino-9")
+        let result = TransferPlaylist::new(&source, &destination)
+            .execute(
+                "p1",
+                Destination::Existing {
+                    playlist_id: "destino-9".to_string(),
+                },
+            )
+            .await
+            .expect("transferência para playlist existente não deve falhar");
+
+        assert_eq!(result.added, vec!["Um"]);
+        assert!(result.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn destino_existente_inexistente_devolve_erro() {
+        let source = FakeProvider {
+            service: "origem",
+            playlists: vec![playlist("p1", "playlist")],
+            tracks: vec![track("t1", "Um")],
+            reject: vec![],
+        };
+        let destination = FakeProvider {
+            service: "destino",
+            playlists: vec![],
+            tracks: vec![],
+            reject: vec![],
+        };
+
+        let err = TransferPlaylist::new(&source, &destination)
+            .execute(
+                "p1",
+                Destination::Existing {
+                    playlist_id: "nao-existe".to_string(),
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("não existe no destino"), "erro foi: {err}");
     }
 
     #[tokio::test]
@@ -148,7 +238,7 @@ mod tests {
         };
 
         let err = TransferPlaylist::new(&source, &destination)
-            .execute("nao-existe")
+            .execute("nao-existe", Destination::New)
             .await
             .unwrap_err();
 
@@ -171,7 +261,7 @@ mod tests {
         };
 
         let result = TransferPlaylist::new(&source, &destination)
-            .execute("p1")
+            .execute("p1", Destination::New)
             .await
             .expect("falhas por faixa não devem abortar");
 

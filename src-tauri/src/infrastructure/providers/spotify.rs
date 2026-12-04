@@ -64,6 +64,10 @@ impl<'a> SpotifyProvider<'a> {
         self.oauth.exchange_code(code).await.map(|_| ())
     }
 
+    pub async fn is_authorized(&self) -> bool {
+        self.oauth.authorized().await
+    }
+
     /// Vai buscar o token pronto a usar; `None` = é preciso autorizar primeiro.
     async fn token(&self) -> Result<String, String> {
         self.oauth

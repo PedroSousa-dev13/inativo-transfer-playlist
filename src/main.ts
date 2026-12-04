@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
+type Service = "youtube" | "spotify";
+
 interface Playlist {
   id: string;
   title: string;
@@ -10,83 +12,218 @@ interface TransferResult {
   failed: string[];
 }
 
-type Service = "youtube" | "spotify";
+/** Estado do assistente de transferência. */
+interface Wizard {
+  source?: Service;
+  destination?: Service;
+  playlist?: Playlist;
+  target?: Playlist;
+  /** `undefined` = criar playlist nova com o nome da origem. */
+  targetPlaylistId?: string;
+}
+
+const wizard: Wizard = {};
 
 function setStatus(text: string) {
-  const el = document.querySelector("#backend-status");
+  const el = document.querySelector("#status");
   if (el) el.textContent = text;
 }
 
-function renderPlaylists(
-  containerId: string,
-  service: Service,
-  playlists: Playlist[],
-) {
-  const list = document.querySelector<HTMLUListElement>(`#${containerId}`);
-  if (!list) return;
+function show(id: string | null) {
+  for (const section of document.querySelectorAll<HTMLElement>("section")) {
+    section.hidden = section.id !== id;
+  }
+}
 
-  list.replaceChildren(
+function button(label: string, onClick: () => void): HTMLButtonElement {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.textContent = label;
+  el.addEventListener("click", onClick);
+  return el;
+}
+
+function fill(service: Service) {
+  return service === "youtube" ? "YouTube" : "Spotify";
+}
+
+function renderPlaylistChoice(
+  container: HTMLUListElement,
+  playlists: Playlist[],
+  onPick: (playlist: Playlist) => void,
+) {
+  container.replaceChildren(
     ...playlists.map((playlist) => {
       const item = document.createElement("li");
-
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent =
-        service === "youtube" ? "→ Spotify" : "→ YouTube";
-      button.addEventListener("click", () =>
-        transferPlaylist(service, playlist.id, playlist.title),
+      item.append(
+        button(`${playlist.title} (${playlist.id})`, () => onPick(playlist)),
       );
-
-      const label = document.createElement("span");
-      label.textContent = `${playlist.title} (${playlist.id}) `;
-
-      item.append(label, button);
       return item;
     }),
   );
 }
 
-async function signIn(service: Service) {
-  setStatus(`a abrir a sessão de ${service}…`);
+/** Passo 2 e 5: login com sessão de 7 dias. */
+async function ensureLogin(service: Service): Promise<boolean> {
+  if (await invoke<boolean>("authorized", { service })) {
+    return true;
+  }
+  show("step-login");
+  return false;
+}
+
+async function doLogin(service: Service) {
+  setStatus(`a abrir a autorização de ${fill(service)}…`);
   try {
-    setStatus(await invoke<string>(`${service}_sign_in`));
+    setStatus(await invoke<string>("sign_in", { service }));
+    await afterLogin(service);
   } catch (error) {
-    setStatus(`sessão falhou: ${error}`);
+    setStatus(`autorização falhou: ${error}`);
   }
 }
 
-async function listPlaylists(service: Service) {
-  setStatus(`a ler playlists de ${service}…`);
-  const containerId = service === "youtube" ? "youtube-playlists" : "spotify-playlists";
-  try {
-    renderPlaylists(
-      containerId,
-      service,
-      await invoke<Playlist[]>(`${service}_playlists`),
-    );
-    setStatus(`${document.querySelectorAll(`#${containerId} li`).length} playlists lidas`);
-  } catch (error) {
-    setStatus(`leitura falhou: ${error}`);
+async function afterLogin(service: Service) {
+  if (service === wizard.source) {
+    await showSourcePlaylists();
+  } else {
+    await showTargetStep();
   }
 }
 
-async function transferPlaylist(service: Service, playlistId: string, title: string) {
-  setStatus(`a transferir "${title}"…`);
-  const command = service === "youtube" ? "transfer_playlist" : "transfer_playlist_back";
+async function showSourcePlaylists() {
+  show("step-source-playlists");
+  setStatus("a ler playlists…");
+  const list = document.querySelector<HTMLUListElement>("#source-playlists")!;
   try {
-    const result = await invoke<TransferResult>(command, { playlistId });
-    const failed = result.failed.join("; ");
-    setStatus(
-      `${result.added.length} adicionadas, ${result.failed.length} falhadas${failed ? `: ${failed}` : ""}`,
-    );
+    const playlists = await invoke<Playlist[]>("list_playlists", {
+      service: wizard.source!,
+    });
+    renderPlaylistChoice(list, playlists, (playlist) => {
+      wizard.playlist = playlist;
+      show("step-destination");
+    });
+    setStatus(`${playlists.length} playlists encontradas`);
   } catch (error) {
-    setStatus(`transferência falhou: ${error}`);
+    setStatus(`não foi possível ler playlists: ${error}`);
+    show("step-login");
   }
+}
+
+async function showTargetStep() {
+  show("step-target");
+  const existing = document.querySelector<HTMLUListElement>("#target-playlists")!;
+  existing.hidden = true;
+  setStatus("autorizado. Decide como escrever no destino.");
+}
+
+async function showExistingTargets() {
+  const list = document.querySelector<HTMLUListElement>("#target-playlists")!;
+  list.hidden = false;
+  setStatus("a ler playlists do destino…");
+  try {
+    const playlists = await invoke<Playlist[]>("list_playlists", {
+      service: wizard.destination!,
+    });
+    renderPlaylistChoice(list, playlists, (playlist) => {
+      wizard.target = playlist;
+      wizard.targetPlaylistId = playlist.id;
+      show("step-run");
+    });
+    setStatus(`${playlists.length} playlists no destino`);
+  } catch (error) {
+    setStatus(`não foi possível ler as playlists do destino: ${error}`);
+  }
+}
+
+async function runTransfer() {
+  show("step-run");
+  const result = document.querySelector("#result")!;
+  result.textContent = "a transferir…";
+
+  try {
+    const summary = await invoke<TransferResult>("transfer_playlist", {
+      source: wizard.source,
+      playlistId: wizard.playlist!.id,
+      destination: wizard.destination,
+      // `undefined` = o backend cria playlist nova com o nome da origem
+      targetPlaylistId: wizard.targetPlaylistId ?? null,
+    });
+
+    const target = wizard.target?.title ?? "playlist nova";
+    result.textContent =
+      `${summary.added.length} adicionadas em ${target}` +
+      (summary.failed.length
+        ? `, ${summary.failed.length} falhadas: ${summary.failed.join("; ")}`
+        : "");
+    setStatus("transferência concluída");
+  } catch (error) {
+    result.textContent = `transferência falhou: ${error}`;
+    setStatus("transferência falhou");
+  }
+}
+
+function restart() {
+  delete wizard.source;
+  delete wizard.destination;
+  delete wizard.playlist;
+  delete wizard.target;
+  delete wizard.targetPlaylistId;
+  document.querySelector("#target-playlists")!.innerHTML = "";
+  document.querySelector("#result")!.textContent = "";
+  show("step-source");
+  setStatus("pronto");
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  document.querySelector("#sign-in-youtube")?.addEventListener("click", () => signIn("youtube"));
-  document.querySelector("#sign-in-spotify")?.addEventListener("click", () => signIn("spotify"));
-  document.querySelector("#list-youtube")?.addEventListener("click", () => listPlaylists("youtube"));
-  document.querySelector("#list-spotify")?.addEventListener("click", () => listPlaylists("spotify"));
+  // passo 1
+  for (const el of document.querySelectorAll<HTMLButtonElement>("[data-service]")) {
+    el.addEventListener("click", async () => {
+      wizard.source = el.dataset.service as Service;
+      document.querySelector<HTMLElement>("#login-service")!.textContent =
+        fill(wizard.source);
+      if (!(await ensureLogin(wizard.source))) {
+        setStatus("é preciso autorizar a origem");
+      }
+    });
+  }
+
+  // passo 4
+  for (const el of document.querySelectorAll<HTMLButtonElement>("[data-destination]")) {
+    el.addEventListener("click", async () => {
+      wizard.destination = el.dataset.destination as Service;
+      delete wizard.target;
+      delete wizard.targetPlaylistId;
+
+      document.querySelector<HTMLElement>(
+        "#destination-login-service",
+      )!.textContent = fill(wizard.destination);
+
+      if (await invoke<boolean>("authorized", { service: wizard.destination })) {
+        await showTargetStep();
+      } else {
+        show("step-destination-login");
+        setStatus("é preciso autorizar o destino");
+      }
+    });
+  }
+
+  document.querySelector("#do-login")!.addEventListener("click", () =>
+    doLogin(wizard.source!),
+  );
+  document.querySelector("#do-destination-login")!.addEventListener("click", () =>
+    doLogin(wizard.destination!),
+  );
+  document.querySelector("#reload-source-playlists")!.addEventListener("click", () =>
+    showSourcePlaylists(),
+  );
+  document.querySelector("#target-new")!.addEventListener("click", () => {
+    delete wizard.target;
+    delete wizard.targetPlaylistId;
+    show("step-run");
+  });
+  document.querySelector("#target-old")!.addEventListener("click", () =>
+    showExistingTargets(),
+  );
+  document.querySelector("#run")!.addEventListener("click", runTransfer);
+  document.querySelector("#restart")!.addEventListener("click", restart);
 });

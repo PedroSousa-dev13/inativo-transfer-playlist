@@ -1,4 +1,4 @@
-use crate::application::transfer::TransferPlaylist;
+use crate::application::transfer::{Destination, TransferPlaylist};
 use crate::domain::entities::{Playlist, TransferResult};
 use crate::domain::ports::MusicProvider;
 use crate::infrastructure::oauth::authorize_in_webview;
@@ -14,69 +14,105 @@ pub fn check_backend() -> String {
     "backend ligado (Rust + Tauri)".to_string()
 }
 
-/// Abre a janela de consentimento do YouTube numa webview e guarda os tokens.
+/// `true` se o serviço tem sessão válida (login feito há menos de 7 dias).
 #[tauri::command]
-pub async fn youtube_sign_in(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn authorized(service: String) -> Result<bool, String> {
     let store = KeyringTokenStore;
-    let provider = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
 
-    let auth_url = provider.auth_url();
-    let code = authorize_in_webview(&app, &auth_url, provider.redirect_uri()).await?;
-    provider.complete_auth(&code).await?;
-    Ok("sessão iniciada no YouTube".to_string())
+    match service.as_str() {
+        "youtube" => {
+            let provider = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
+            Ok(provider.is_authorized().await)
+        }
+        "spotify" => {
+            let provider = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
+            Ok(provider.is_authorized().await)
+        }
+        other => Err(format!("serviço desconhecido: {other}")),
+    }
 }
 
-/// Lista as playlists do utilizador no YouTube.
-#[tauri::command]
-pub async fn youtube_playlists() -> Result<Vec<Playlist>, String> {
-    let store = KeyringTokenStore;
-    let provider = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
-    provider.list_playlists().await
-}
-
-/// Lista as playlists do utilizador no Spotify.
-#[tauri::command]
-pub async fn spotify_playlists() -> Result<Vec<Playlist>, String> {
-    let store = KeyringTokenStore;
-    let provider = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
-    provider.list_playlists().await
-}
-
-/// Abre a janela de consentimento do Spotify e guarda os tokens.
-#[tauri::command]
-pub async fn spotify_sign_in(app: tauri::AppHandle) -> Result<String, String> {
-    let store = KeyringTokenStore;
-    let provider = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
-
-    let auth_url = provider.auth_url();
-    let code = authorize_in_webview(&app, &auth_url, provider.redirect_uri()).await?;
-    provider.complete_auth(&code).await?;
-    Ok("sessão iniciada no Spotify".to_string())
-}
-
-/// Transfere uma playlist do YouTube para o Spotify.
+/// Abre a janela de consentimento do serviço e guarda os tokens.
 ///
-/// A orquestração vive no caso de uso (`application`); aqui só ligamos os dois
-/// providers concretos, ambos a ler do mesmo `TokenStore`.
+/// O fluxo é igual para os dois serviços; só muda quem autoriza.
 #[tauri::command]
-pub async fn transfer_playlist(playlist_id: String) -> Result<TransferResult, String> {
+pub async fn sign_in(app: tauri::AppHandle, service: String) -> Result<String, String> {
     let store = KeyringTokenStore;
-    let source = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
-    let destination = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
 
-    TransferPlaylist::new(&source, &destination)
-        .execute(&playlist_id)
-        .await
+    match service.as_str() {
+        "youtube" => {
+            let provider = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
+            let auth_url = provider.auth_url();
+            let code = authorize_in_webview(&app, &auth_url, provider.redirect_uri()).await?;
+            provider.complete_auth(&code).await?;
+            Ok("sessão iniciada no YouTube".to_string())
+        }
+        "spotify" => {
+            let provider = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
+            let auth_url = provider.auth_url();
+            let code = authorize_in_webview(&app, &auth_url, provider.redirect_uri()).await?;
+            provider.complete_auth(&code).await?;
+            Ok("sessão iniciada no Spotify".to_string())
+        }
+        other => Err(format!("serviço desconhecido: {other}")),
+    }
 }
 
-/// Transfere uma playlist do Spotify para o YouTube (mesmo caso de uso, invertido).
+/// Lista as playlists do utilizador num serviço.
 #[tauri::command]
-pub async fn transfer_playlist_back(playlist_id: String) -> Result<TransferResult, String> {
+pub async fn list_playlists(service: String) -> Result<Vec<Playlist>, String> {
     let store = KeyringTokenStore;
-    let source = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
-    let destination = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
 
-    TransferPlaylist::new(&source, &destination)
-        .execute(&playlist_id)
-        .await
+    match service.as_str() {
+        "youtube" => {
+            YouTubeProvider::new(YouTubeConfig::from_env()?, &store)
+                .list_playlists()
+                .await
+        }
+        "spotify" => {
+            SpotifyProvider::new(SpotifyConfig::from_env()?, &store)
+                .list_playlists()
+                .await
+        }
+        other => Err(format!("serviço desconhecido: {other}")),
+    }
+}
+
+/// Transfere uma playlist entre dois serviços.
+///
+/// `target_playlist_id` a `None` cria uma playlist nova no destino.
+#[tauri::command]
+pub async fn transfer_playlist(
+    source: String,
+    playlist_id: String,
+    destination: String,
+    target_playlist_id: Option<String>,
+) -> Result<TransferResult, String> {
+    let store = KeyringTokenStore;
+
+    let target = match target_playlist_id.as_deref() {
+        Some(id) if !id.is_empty() => Destination::Existing {
+            playlist_id: id.to_string(),
+        },
+        // playlist nova fica com o nome da origem, resolvido dentro do caso de uso
+        _ => Destination::New,
+    };
+
+    match (source.as_str(), destination.as_str()) {
+        ("youtube", "spotify") => {
+            let from = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
+            let to = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
+            TransferPlaylist::new(&from, &to)
+                .execute(&playlist_id, target)
+                .await
+        }
+        ("spotify", "youtube") => {
+            let from = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
+            let to = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
+            TransferPlaylist::new(&from, &to)
+                .execute(&playlist_id, target)
+                .await
+        }
+        _ => Err(format!("combinação não suportada: {source} → {destination}")),
+    }
 }

@@ -1,5 +1,9 @@
 use crate::domain::ports::TokenStore;
 
+/// Sessão dura 7 dias: passado esse tempo o utilizador volta a autorizar.
+/// (pedido do Pedro; os refresh tokens dos serviços não expiram por si.)
+const SESSION_MAX_SECS: u64 = 7 * 24 * 60 * 60;
+
 /// Configuração do cliente OAuth: quem é o serviço e onde autorizar.
 pub struct OAuthConfig {
     pub service: &'static str,
@@ -74,6 +78,10 @@ impl<'a> OAuthClient<'a> {
             .await?;
 
         let access = token_string(&body, "access_token")?;
+        // a data de autorização só conta a partir do consentimento, não das renovações
+        self.store
+            .set(self.config.service, "authorized_at", &now_secs().to_string())
+            .map_err(|e| format!("não foi possível guardar a data de autorização: {e}"))?;
         self.save_tokens(&body);
         Ok(access)
     }
@@ -81,7 +89,12 @@ impl<'a> OAuthClient<'a> {
     /// Token pronto a usar; `None` = é preciso autorizar primeiro.
     ///
     /// Renova automaticamente quando o token guardado expirou.
+    /// Passados 7 dias desde a autorização, devolve `None` para forçar novo login.
     pub async fn access_token(&self) -> Result<Option<String>, String> {
+        if !self.authorized().await {
+            return Ok(None);
+        }
+
         let Some(refresh) = self
             .store
             .get(self.config.service, "refresh_token")
@@ -111,6 +124,19 @@ impl<'a> OAuthClient<'a> {
         let access = token_string(&body, "access_token")?;
         self.save_tokens(&body);
         Ok(Some(access))
+    }
+
+    /// `true` se existe sessão válida (dentro dos 7 dias).
+    pub async fn authorized(&self) -> bool {
+        let stored = match self.store.get(self.config.service, "authorized_at") {
+            Ok(Some(stored)) => stored,
+            _ => return false,
+        };
+
+        match stored.parse::<u64>() {
+            Ok(authorized_at) => now_secs().saturating_sub(authorized_at) <= SESSION_MAX_SECS,
+            Err(_) => false,
+        }
     }
 
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<serde_json::Value, String> {
@@ -237,6 +263,50 @@ pub async fn authorize_in_webview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infrastructure::token_store::MemoryTokenStore;
+
+    fn client(store: &MemoryTokenStore) -> OAuthClient<'_> {
+        OAuthClient::new(
+            OAuthConfig {
+                service: "teste",
+                authorize_url: "https://exemplo/authorize".into(),
+                token_url: "https://exemplo/token".into(),
+                client_id: "id".into(),
+                client_secret: "segredo".into(),
+                redirect_uri: "http://localhost/cb".into(),
+                scope: "escopo".into(),
+            },
+            store,
+        )
+    }
+
+    #[tokio::test]
+    async fn sessao_valida_nos_7_dias() {
+        let store = MemoryTokenStore::new();
+        store
+            .set("teste", "authorized_at", &now_secs().to_string())
+            .unwrap();
+
+        assert!(client(&store).authorized().await);
+    }
+
+    #[tokio::test]
+    async fn sessao_expira_ao_fim_de_7_dias() {
+        let store = MemoryTokenStore::new();
+        let ha_8_dias = now_secs().saturating_sub(8 * 24 * 60 * 60);
+        store
+            .set("teste", "authorized_at", &ha_8_dias.to_string())
+            .unwrap();
+
+        assert!(!client(&store).authorized().await);
+    }
+
+    #[tokio::test]
+    async fn sem_sessao_nao_esta_autorizado() {
+        let store = MemoryTokenStore::new();
+
+        assert!(!client(&store).authorized().await);
+    }
 
     #[test]
     fn extrai_codigo_do_redirect() {

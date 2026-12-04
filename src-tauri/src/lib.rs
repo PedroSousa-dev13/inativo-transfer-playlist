@@ -17,12 +17,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             interfaces::commands::check_backend,
-            interfaces::commands::youtube_sign_in,
-            interfaces::commands::youtube_playlists,
-            interfaces::commands::spotify_sign_in,
-            interfaces::commands::spotify_playlists,
-            interfaces::commands::transfer_playlist,
-            interfaces::commands::transfer_playlist_back
+            interfaces::commands::authorized,
+            interfaces::commands::sign_in,
+            interfaces::commands::list_playlists,
+            interfaces::commands::transfer_playlist
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

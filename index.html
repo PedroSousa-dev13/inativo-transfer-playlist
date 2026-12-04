@@ -11,20 +11,71 @@
   <body>
     <main class="container">
       <h1>Transfer Playlist</h1>
-      <p id="backend-status">pronto</p>
+      <p id="status">pronto</p>
 
-      <div class="row">
-        <button id="sign-in-youtube" type="button">Sessão YouTube</button>
-        <button id="sign-in-spotify" type="button">Sessão Spotify</button>
-        <button id="list-youtube" type="button">Playlists do YouTube</button>
-        <button id="list-spotify" type="button">Playlists do Spotify</button>
-      </div>
+      <!-- Passo 1: origem -->
+      <section id="step-source">
+        <h2>1. De onde vem a música?</h2>
+        <div class="row">
+          <button data-service="youtube" type="button">YouTube</button>
+          <button data-service="spotify" type="button">Spotify</button>
+        </div>
+      </section>
 
-      <h2>YouTube → Spotify</h2>
-      <ul id="youtube-playlists"></ul>
+      <!-- Passo 2: login na origem -->
+      <section id="step-login" hidden>
+        <h2>2. Autorizar <span id="login-service"></span></h2>
+        <p>Abre-se uma janela para autorizares a app. Não é preciso escrever dados aqui.</p>
+        <div class="row">
+          <button id="do-login" type="button">Autorizar</button>
+        </div>
+      </section>
 
-      <h2>Spotify → YouTube</h2>
-      <ul id="spotify-playlists"></ul>
+      <!-- Passo 3: playlist de origem -->
+      <section id="step-source-playlists" hidden>
+        <h2>3. Escolhe a playlist</h2>
+        <div class="row">
+          <button id="reload-source-playlists" type="button">Atualizar lista</button>
+        </div>
+        <ul id="source-playlists"></ul>
+      </section>
+
+      <!-- Passo 4: destino -->
+      <section id="step-destination" hidden>
+        <h2>4. Para onde vai a música?</h2>
+        <div class="row">
+          <button data-destination="youtube" type="button">YouTube</button>
+          <button data-destination="spotify" type="button">Spotify</button>
+        </div>
+      </section>
+
+      <!-- Passo 5: login no destino -->
+      <section id="step-destination-login" hidden>
+        <h2>5. Autorizar <span id="destination-login-service"></span></h2>
+        <div class="row">
+          <button id="do-destination-login" type="button">Autorizar</button>
+        </div>
+      </section>
+
+      <!-- Passo 6: playlist de destino -->
+      <section id="step-target" hidden>
+        <h2>6. Onde escrever?</h2>
+        <div class="row">
+          <button id="target-new" type="button">Criar playlist nova</button>
+          <button id="target-old" type="button">Escolher playlist existente</button>
+        </div>
+        <ul id="target-playlists" hidden></ul>
+      </section>
+
+      <!-- Passo 7: transferir -->
+      <section id="step-run" hidden>
+        <h2>7. Transferir</h2>
+        <div class="row">
+          <button id="run" type="button">Iniciar transferência</button>
+          <button id="restart" type="button">Começar de novo</button>
+        </div>
+        <p id="result"></p>
+      </section>
     </main>
   </body>
 </html>
