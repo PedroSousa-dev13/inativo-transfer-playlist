@@ -18,7 +18,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             interfaces::commands::check_backend,
             interfaces::commands::youtube_sign_in,
-            interfaces::commands::youtube_playlists
+            interfaces::commands::youtube_playlists,
+            interfaces::commands::spotify_sign_in,
+            interfaces::commands::transfer_playlist
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

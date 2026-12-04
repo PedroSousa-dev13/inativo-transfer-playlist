@@ -1,6 +1,6 @@
 use crate::domain::entities::{Playlist, Track};
 use crate::domain::ports::{MusicProvider, TokenStore};
-use crate::infrastructure::oauth::GoogleOAuth;
+use crate::infrastructure::oauth::{OAuthClient, OAuthConfig};
 
 /// Configuração OAuth do YouTube, vinda de variáveis de ambiente.
 ///
@@ -30,19 +30,23 @@ fn required(name: &str) -> Result<String, String> {
 /// Escrita (`create_playlist`/`add_track`) fica para a Fase 2, quando o
 /// Spotify passar a ser a origem — por isso devolve erro explícito.
 pub struct YouTubeProvider<'a> {
-    oauth: GoogleOAuth<'a>,
+    oauth: OAuthClient<'a>,
 }
 
 impl<'a> YouTubeProvider<'a> {
     pub fn new(config: YouTubeConfig, store: &'a dyn TokenStore) -> Self {
         Self {
-            oauth: GoogleOAuth::new(
-                config.client_id,
-                config.client_secret,
-                config.redirect_uri,
-                "https://www.googleapis.com/auth/youtube.readonly".to_string(),
+            oauth: OAuthClient::new(
+                OAuthConfig {
+                    service: "youtube",
+                    authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
+                    token_url: "https://oauth2.googleapis.com/token".to_string(),
+                    client_id: config.client_id,
+                    client_secret: config.client_secret,
+                    redirect_uri: config.redirect_uri,
+                    scope: "https://www.googleapis.com/auth/youtube.readonly".to_string(),
+                },
                 store,
-                "youtube",
             ),
         }
     }

@@ -5,6 +5,11 @@ interface Playlist {
   title: string;
 }
 
+interface TransferResult {
+  added: string[];
+  failed: string[];
+}
+
 function setStatus(text: string) {
   const el = document.querySelector("#backend-status");
   if (el) el.textContent = text;
@@ -17,24 +22,25 @@ function renderPlaylists(playlists: Playlist[]) {
   list.replaceChildren(
     ...playlists.map((playlist) => {
       const item = document.createElement("li");
-      item.textContent = `${playlist.title} (${playlist.id})`;
+
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Transferir para o Spotify";
+      button.addEventListener("click", () => transferPlaylist(playlist.id, playlist.title));
+
+      const label = document.createElement("span");
+      label.textContent = `${playlist.title} (${playlist.id}) `;
+
+      item.append(label, button);
       return item;
     }),
   );
 }
 
-async function checkBackend() {
+async function signIn(service: "youtube" | "spotify") {
+  setStatus(`a abrir a sessão de ${service}…`);
   try {
-    setStatus(await invoke<string>("check_backend"));
-  } catch (error) {
-    setStatus(`backend não respondeu: ${error}`);
-  }
-}
-
-async function signIn() {
-  setStatus("a abrir a janela de sessão do YouTube…");
-  try {
-    setStatus(await invoke<string>("youtube_sign_in"));
+    setStatus(await invoke<string>(`${service}_sign_in`));
   } catch (error) {
     setStatus(`sessão falhou: ${error}`);
   }
@@ -50,8 +56,23 @@ async function listPlaylists() {
   }
 }
 
+async function transferPlaylist(playlistId: string, title: string) {
+  setStatus(`a transferir "${title}"…`);
+  try {
+    const result = await invoke<TransferResult>("transfer_playlist", {
+      playlistId,
+    });
+    const failed = result.failed.join("; ");
+    setStatus(
+      `${result.added.length} adicionadas, ${result.failed.length} falhadas${failed ? `: ${failed}` : ""}`,
+    );
+  } catch (error) {
+    setStatus(`transferência falhou: ${error}`);
+  }
+}
+
 window.addEventListener("DOMContentLoaded", () => {
-  document.querySelector("#sign-in")?.addEventListener("click", signIn);
+  document.querySelector("#sign-in-youtube")?.addEventListener("click", () => signIn("youtube"));
+  document.querySelector("#sign-in-spotify")?.addEventListener("click", () => signIn("spotify"));
   document.querySelector("#list")?.addEventListener("click", listPlaylists);
-  checkBackend();
 });
