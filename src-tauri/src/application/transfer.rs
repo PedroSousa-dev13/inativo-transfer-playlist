@@ -5,13 +5,23 @@ use crate::domain::ports::MusicProvider;
 ///
 /// Sem SQL, HTTP ou Tauri: só as portas do domínio. Isso é o que permite
 /// acrescentar Deezer sem tocar nesta lógica.
-pub struct TransferPlaylist<'a> {
-    source: &'a dyn MusicProvider,
-    destination: &'a dyn MusicProvider,
+///
+/// Genéricos em vez de `dyn`: `async fn` em trait não é *dyn compatible*.
+pub struct TransferPlaylist<'a, S, D>
+where
+    S: MusicProvider,
+    D: MusicProvider,
+{
+    source: &'a S,
+    destination: &'a D,
 }
 
-impl<'a> TransferPlaylist<'a> {
-    pub fn new(source: &'a dyn MusicProvider, destination: &'a dyn MusicProvider) -> Self {
+impl<'a, S, D> TransferPlaylist<'a, S, D>
+where
+    S: MusicProvider,
+    D: MusicProvider,
+{
+    pub fn new(source: &'a S, destination: &'a D) -> Self {
         Self {
             source,
             destination,
@@ -20,20 +30,21 @@ impl<'a> TransferPlaylist<'a> {
 
     /// Erro só quando a operação não pode sequer começar (playlist inexistente,
     /// origem sem permissões). Falhas por faixa ficam no `TransferResult`.
-    pub fn execute(&self, playlist_id: &str) -> Result<TransferResult, String> {
+    pub async fn execute(&self, playlist_id: &str) -> Result<TransferResult, String> {
         let playlist = self
             .source
-            .list_playlists()?
+            .list_playlists()
+            .await?
             .into_iter()
             .find(|p| p.id == playlist_id)
             .ok_or_else(|| format!("playlist {playlist_id} não existe na origem"))?;
 
-        let tracks = self.source.tracks(&playlist.id)?;
-        let created = self.destination.create_playlist(&playlist.title)?;
+        let tracks = self.source.tracks(&playlist.id).await?;
+        let created = self.destination.create_playlist(&playlist.title).await?;
 
         let mut result = TransferResult::default();
         for track in tracks {
-            match self.destination.add_track(&created.id, &track) {
+            match self.destination.add_track(&created.id, &track).await {
                 Ok(()) => result.added.push(track.title),
                 // uma faixa que falha não impede as restantes
                 Err(reason) => result
@@ -62,19 +73,19 @@ mod tests {
         fn service_id(&self) -> &'static str {
             self.service
         }
-        fn list_playlists(&self) -> Result<Vec<Playlist>, String> {
+        async fn list_playlists(&self) -> Result<Vec<Playlist>, String> {
             Ok(self.playlists.clone())
         }
-        fn tracks(&self, _playlist_id: &str) -> Result<Vec<Track>, String> {
+        async fn tracks(&self, _playlist_id: &str) -> Result<Vec<Track>, String> {
             Ok(self.tracks.clone())
         }
-        fn create_playlist(&self, _title: &str) -> Result<Playlist, String> {
+        async fn create_playlist(&self, _title: &str) -> Result<Playlist, String> {
             Ok(Playlist {
                 id: "destino-1".into(),
                 title: _title.to_string(),
             })
         }
-        fn add_track(&self, _playlist_id: &str, track: &Track) -> Result<(), String> {
+        async fn add_track(&self, _playlist_id: &str, track: &Track) -> Result<(), String> {
             if self.reject.contains(&track.id) {
                 return Err("indisponível no destino".into());
             }
@@ -97,8 +108,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn transfere_todas_as_faixas_e_devolve_resumo() {
+    #[tokio::test]
+    async fn transfere_todas_as_faixas_e_devolve_resumo() {
         let source = FakeProvider {
             service: "origem",
             playlists: vec![playlist("p1", "As minhas músicas")],
@@ -114,17 +125,18 @@ mod tests {
 
         let result = TransferPlaylist::new(&source, &destination)
             .execute("p1")
+            .await
             .expect("transferência não deve falhar");
 
         assert_eq!(result.added, vec!["Um", "Dois"]);
         assert!(result.failed.is_empty());
     }
 
-    #[test]
-    fn playlist_inexistente_na_origem_erro() {
+    #[tokio::test]
+    async fn playlist_inexistente_na_origem_erro() {
         let source = FakeProvider {
             service: "origem",
-            playlists: vec![playlist("p1", " outras")],
+            playlists: vec![playlist("p1", "outras")],
             tracks: vec![],
             reject: vec![],
         };
@@ -137,16 +149,17 @@ mod tests {
 
         let err = TransferPlaylist::new(&source, &destination)
             .execute("nao-existe")
+            .await
             .unwrap_err();
 
         assert!(err.contains("nao-existe"));
     }
 
-    #[test]
-    fn faixa_rejeitada_nao_impede_as_outras() {
+    #[tokio::test]
+    async fn faixa_rejeitada_nao_impede_as_outras() {
         let source = FakeProvider {
             service: "origem",
-            playlists: vec![playlist("p1", " playlist")],
+            playlists: vec![playlist("p1", "playlist")],
             tracks: vec![track("t1", "Um"), track("t2", "Dois")],
             reject: vec![],
         };
@@ -159,6 +172,7 @@ mod tests {
 
         let result = TransferPlaylist::new(&source, &destination)
             .execute("p1")
+            .await
             .expect("falhas por faixa não devem abortar");
 
         assert_eq!(result.added, vec!["Um"]);
