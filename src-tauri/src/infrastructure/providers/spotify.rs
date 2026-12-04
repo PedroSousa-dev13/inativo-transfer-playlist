@@ -162,6 +162,9 @@ fn parse_search(body: &serde_json::Value) -> Vec<SearchHit> {
 /// Limite da API: 100 URIs por pedido de adição.
 const ADD_BATCH_SIZE: usize = 100;
 
+/// Teto de segurança para a paginação (evita ler playlists infinitas).
+const MAX_PAGES: usize = 40;
+
 fn parse_playlists(body: &serde_json::Value) -> Result<Vec<Playlist>, String> {
     let items = body
         .get("items")
@@ -231,50 +234,47 @@ impl MusicProvider for SpotifyProvider<'_> {
     }
 
     async fn tracks(&self, playlist_id: &str) -> Result<Vec<Track>, String> {
-        let body = self
-            .get(&format!(
-                "https://api.spotify.com/v1/playlists/{playlist_id}/tracks"
-            ))
-            .await?;
-        parse_tracks(&body)
+        // o Spotify pagina pelo campo `next` até deixar de haver página
+        let mut url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks?limit=100");
+        let mut tracks = Vec::new();
+
+        for _ in 0..MAX_PAGES {
+            let body = self.get(&url).await?;
+            tracks.extend(parse_tracks(&body)?);
+
+            match body.get("next").and_then(|v| v.as_str()) {
+                Some(next) if next != "null" => url = next.to_string(),
+                _ => break,
+            }
+        }
+        Ok(tracks)
+    }
+
+    async fn track_ids(&self, playlist_id: &str) -> Result<Vec<String>, String> {
+        Ok(self.tracks(playlist_id).await?.into_iter().map(|t| t.id).collect())
     }
 
     async fn create_playlist(&self, title: &str) -> Result<Playlist, String> {
         self.create_playlist_for_user(title).await
     }
 
-    /// Procura e adiciona cada faixa, em lotes de 100 (limite da API).
+    /// Adiciona faixas já resolvidas (URIs), em lotes de 100 (limite da API).
     ///
     /// Devolve um resultado por faixa, na mesma ordem.
-    async fn add_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Vec<Result<(), String>> {
-        let mut outcomes: Vec<Result<(), String>> = Vec::with_capacity(tracks.len());
+    async fn add_resolved(&self, playlist_id: &str, ids: &[String]) -> Vec<Result<(), String>> {
+        let url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks");
+        let mut outcomes: Vec<Result<(), String>> = Vec::with_capacity(ids.len());
 
-        for batch in tracks.chunks(ADD_BATCH_SIZE) {
-            let mut uris: Vec<String> = Vec::new();
-            let mut batch_outcomes: Vec<Result<(), String>> = Vec::with_capacity(batch.len());
+        for batch in ids.chunks(ADD_BATCH_SIZE) {
+            let mut batch_outcomes = vec![Ok(()); batch.len()];
 
-            for track in batch {
-                match self.search_track(track).await {
-                    Ok(Some(uri)) => {
-                        uris.push(uri);
-                        batch_outcomes.push(Ok(()));
-                    }
-                    Ok(None) => batch_outcomes
-                        .push(Err(format!("faixa não encontrada: {}", track.title))),
-                    Err(e) => batch_outcomes.push(Err(e)),
-                }
-            }
-
-            if !uris.is_empty() {
-                let url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks");
-                if let Err(e) = self
-                    .post_json(&url, &serde_json::json!({"uris": uris}))
-                    .await
-                {
-                    // o lote falhou: falham apenas as faixas que iam neste pedido
-                    for outcome in batch_outcomes.iter_mut().filter(|o| o.is_ok()) {
-                        *outcome = Err(format!("lote rejeitado: {e}"));
-                    }
+            if let Err(e) = self
+                .post_json(&url, &serde_json::json!({"uris": batch}))
+                .await
+            {
+                // o lote falhou: falham apenas as faixas deste pedido
+                for outcome in batch_outcomes.iter_mut() {
+                    *outcome = Err(format!("lote rejeitado: {e}"));
                 }
             }
 

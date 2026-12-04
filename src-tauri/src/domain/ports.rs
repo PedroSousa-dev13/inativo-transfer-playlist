@@ -20,11 +20,15 @@ pub trait MusicProvider {
     /// Procura a faixa no catálogo do serviço. `None` = não encontrada.
     async fn resolve_track(&self, track: &Track) -> Result<Option<String>, String>;
 
-    /// Adiciona as faixas (por esta ordem), em lotes quando o serviço permitir.
+    /// Identificadores nativos já presentes numa playlist (para não duplicar).
+    async fn track_ids(&self, playlist_id: &str) -> Result<Vec<String>, String>;
+
+    /// Adiciona faixas já resolvidas (identificadores nativos), em lotes quando
+    /// o serviço permitir.
     ///
     /// Devolve um resultado por faixa, na mesma ordem — uma faixa que falha
     /// não impede as restantes.
-    async fn add_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Vec<Result<(), String>>;
+    async fn add_resolved(&self, playlist_id: &str, ids: &[String]) -> Vec<Result<(), String>>;
 }
 
 /// Porta: armazenamento seguro de tokens de acesso.

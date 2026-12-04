@@ -9,6 +9,8 @@ interface Playlist {
 
 interface TransferResult {
   added: string[];
+  /** Já estavam no destino — não duplicadas. */
+  skipped: string[];
   failed: string[];
 }
 
@@ -169,11 +171,16 @@ async function runTransfer() {
 
     const target = wizard.target?.title ?? "playlist nova";
     const verb = simulate ? "seriam adicionadas" : "adicionadas";
-    result.textContent =
-      `${summary.added.length} ${verb} em ${target}` +
-      (summary.failed.length
-        ? `, ${summary.failed.length} falhadas: ${summary.failed.join("; ")}`
-        : "");
+    const parts = [
+      `${summary.added.length} ${verb} em ${target}`,
+      summary.skipped.length
+        ? `${summary.skipped.length} já lá estavam`
+        : "",
+      summary.failed.length
+        ? `${summary.failed.length} falhadas: ${summary.failed.join("; ")}`
+        : "",
+    ].filter(Boolean);
+    result.textContent = parts.join(", ");
     setStatus(simulate ? "simulação concluída" : "transferência concluída");
   } catch (error) {
     result.textContent = `transferência falhou: ${error}`;

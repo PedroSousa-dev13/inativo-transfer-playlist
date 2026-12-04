@@ -26,6 +26,9 @@ fn required(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} não está definida (ver .env.example)"))
 }
 
+/// Limite de páginas lidas por playlist (o YouTube paginada a 50).
+const MAX_PAGES: usize = 20;
+
 /// YouTube serve de origem (leitura) e de destino (escrita).
 pub struct YouTubeProvider<'a> {
     oauth: OAuthClient<'a>,
@@ -222,12 +225,33 @@ impl MusicProvider for YouTubeProvider<'_> {
     }
 
     async fn tracks(&self, playlist_id: &str) -> Result<Vec<Track>, String> {
-        let body = self
-            .get(&format!(
-                "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId={playlist_id}"
-            ))
-            .await?;
-        parse_tracks(&body)
+        // o YouTube devolve 50 de cada vez e pagina por `pageToken`
+        let mut url = reqwest::Url::parse("https://www.googleapis.com/youtube/v3/playlistItems")
+            .expect("URL de playlistItems é fixa");
+        url.query_pairs_mut()
+            .append_pair("part", "snippet,contentDetails")
+            .append_pair("maxResults", "50")
+            .append_pair("playlistId", playlist_id);
+
+        let mut tracks = Vec::new();
+        for _ in 0..MAX_PAGES {
+            let body = self.get(url.as_str()).await?;
+            tracks.extend(parse_tracks(&body)?);
+
+            match body.get("nextPageToken").and_then(|v| v.as_str()) {
+                Some(token) => {
+                    let mut next = url.clone();
+                    next.query_pairs_mut().append_pair("pageToken", token);
+                    url = next;
+                }
+                None => break,
+            }
+        }
+        Ok(tracks)
+    }
+
+    async fn track_ids(&self, playlist_id: &str) -> Result<Vec<String>, String> {
+        Ok(self.tracks(playlist_id).await?.into_iter().map(|t| t.id).collect())
     }
 
     async fn create_playlist(&self, title: &str) -> Result<Playlist, String> {
@@ -255,17 +279,12 @@ impl MusicProvider for YouTubeProvider<'_> {
         })
     }
 
-    /// Procura e adiciona cada faixa. O YouTube não aceita lotes: é uma de cada vez.
-    async fn add_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Vec<Result<(), String>> {
-        let mut outcomes = Vec::with_capacity(tracks.len());
+    /// Adiciona faixas já resolvidas. O YouTube não aceita lotes: é uma de cada vez.
+    async fn add_resolved(&self, playlist_id: &str, ids: &[String]) -> Vec<Result<(), String>> {
+        let mut outcomes = Vec::with_capacity(ids.len());
 
-        for track in tracks {
-            let outcome = match self.resolve_track(track).await {
-                Ok(Some(video_id)) => self.insert_video(playlist_id, &video_id).await,
-                Ok(None) => Err(format!("faixa não encontrada no YouTube: {}", track.title)),
-                Err(e) => Err(e),
-            };
-            outcomes.push(outcome);
+        for id in ids {
+            outcomes.push(self.insert_video(playlist_id, id).await);
         }
 
         outcomes

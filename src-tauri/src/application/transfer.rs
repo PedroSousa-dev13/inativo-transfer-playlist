@@ -81,37 +81,77 @@ where
         let mut result = TransferResult::default();
         let total = tracks.len();
 
-        match (options.dry_run, target) {
-            // dry-run: só resolver, mostra o que aconteceria (progresso ao vivo)
-            (true, _) => {
-                for (index, track) in tracks.iter().enumerate() {
-                    match self.destination.resolve_track(track).await {
-                        Ok(Some(_)) => result.added.push(track.title.clone()),
-                        Ok(None) => result
-                            .failed
-                            .push(format!("{}: não encontrada no destino", track.title)),
-                        Err(e) => result.failed.push(format!("{}: {e}", track.title)),
-                    }
-                    self.report(index + 1, total, &track.title, on_progress);
-                }
+        // 1) resolver todas as faixas no destino
+        let mut pending: Vec<(String, String)> = Vec::new(); // (id resolvido, título)
+        for (index, track) in tracks.iter().enumerate() {
+            match self.destination.resolve_track(track).await {
+                Ok(Some(id)) => pending.push((id, track.title.clone())),
+                Ok(None) => result
+                    .failed
+                    .push(format!("{}: não encontrada no destino", track.title)),
+                Err(e) => result.failed.push(format!("{}: {e}", track.title)),
             }
-            // escrita: um único pedido de adição, em lotes dentro do provider
-            (false, Some(playlist)) => {
-                let outcomes = self.destination.add_tracks(&playlist.id, &tracks).await;
+            self.report(index + 1, total, &track.title, on_progress);
+        }
 
-                for ((index, track), outcome) in tracks.iter().enumerate().zip(outcomes) {
-                    match outcome {
-                        Ok(()) => result.added.push(track.title.clone()),
-                        Err(e) => result.failed.push(format!("{}: {e}", track.title)),
-                    }
-                    self.report(index + 1, total, &track.title, on_progress);
+        // 2) escrever, salvo em dry-run
+        if let Some(target) = target {
+            let existing = self
+                .destination
+                .track_ids(&target.id)
+                .await
+                .unwrap_or_default();
+
+            // não duplicar o que já lá está
+            let (already_there, to_add): (Vec<_>, Vec<_>) = pending
+                .into_iter()
+                .partition(|(id, _)| existing.contains(id));
+            result
+                .skipped
+                .extend(already_there.into_iter().map(|(_, title)| title));
+
+            let ids: Vec<String> = to_add.iter().map(|(id, _)| id.clone()).collect();
+            let outcomes = self.add_with_retry(&target.id, &ids).await;
+
+            for ((_, title), outcome) in to_add.into_iter().zip(outcomes) {
+                match outcome {
+                    Ok(()) => result.added.push(title),
+                    Err(e) => result.failed.push(format!("{title}: {e}")),
                 }
             }
-            // dry-run sem destino resolvido não escreve nada
-            (false, None) => {}
+        } else {
+            // dry-run: o que foi resolvido é o que seria adicionado
+            result
+                .added
+                .extend(pending.into_iter().map(|(_, title)| title));
         }
 
         Ok(result)
+    }
+
+    /// Adiciona em lote; as faixas que falharem têm uma segunda tentativa.
+    async fn add_with_retry(&self, playlist_id: &str, ids: &[String]) -> Vec<Result<(), String>> {
+        let mut outcomes = self.destination.add_resolved(playlist_id, ids).await;
+
+        let retry: Vec<String> = ids
+            .iter()
+            .zip(&outcomes)
+            .filter(|(_, outcome)| outcome.is_err())
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        if !retry.is_empty() {
+            let second = self.destination.add_resolved(playlist_id, &retry).await;
+            for (outcome, retry_outcome) in outcomes
+                .iter_mut()
+                .filter(|outcome| outcome.is_err())
+                .zip(second)
+            {
+                *outcome = retry_outcome;
+            }
+        }
+
+        outcomes
     }
 
     fn report(&self, done: usize, total: usize, title: &str, on_progress: Option<ProgressFn<'_>>) {
@@ -145,15 +185,22 @@ where
 mod tests {
     use super::*;
     use crate::domain::entities::Track;
+    use std::cell::Cell;
 
     struct FakeProvider {
         service: &'static str,
         playlists: Vec<Playlist>,
         tracks: Vec<Track>,
-        /// Faixas (por id) que o destino recusa.
+        /// Faixas que o destino recusa sempre.
         reject: Vec<String>,
+        /// Faixas que falham só na primeira tentativa (para testar o retry).
+        reject_once: Vec<String>,
         /// Faixas que o destino não encontra.
         missing: Vec<String>,
+        /// Identificadores já presentes na playlist de destino.
+        existing: Vec<String>,
+        /// Número de chamadas de adição.
+        add_calls: Cell<usize>,
     }
 
     impl MusicProvider for FakeProvider {
@@ -178,12 +225,20 @@ mod tests {
             }
             Ok(Some(format!("serviço://faixa/{}", track.id)))
         }
-        async fn add_tracks(&self, _playlist_id: &str, tracks: &[Track]) -> Vec<Result<(), String>> {
-            tracks
-                .iter()
-                .map(|track| {
-                    if self.reject.contains(&track.id) {
-                        Err("indisponível no destino".to_string())
+        async fn track_ids(&self, _playlist_id: &str) -> Result<Vec<String>, String> {
+            Ok(self.existing.clone())
+        }
+        async fn add_resolved(&self, _playlist_id: &str, ids: &[String]) -> Vec<Result<(), String>> {
+            self.add_calls.set(self.add_calls.get() + 1);
+            let first_attempt = self.add_calls.get() <= 1;
+
+            ids.iter()
+                .map(|id| {
+                    let plain = id.replace("serviço://faixa/", "");
+                    if self.reject.contains(&plain)
+                        || (first_attempt && self.reject_once.contains(&plain))
+                    {
+                        Err("instabilidade de rede".to_string())
                     } else {
                         Ok(())
                     }
@@ -213,7 +268,10 @@ mod tests {
             playlists,
             tracks,
             reject: vec![],
+            reject_once: vec![],
             missing: vec![],
+            existing: vec![],
+            add_calls: Cell::new(0),
         }
     }
 
@@ -223,7 +281,10 @@ mod tests {
             playlists: vec![],
             tracks: vec![],
             reject: vec![],
+            reject_once: vec![],
             missing: vec![],
+            existing: vec![],
+            add_calls: Cell::new(0),
         }
     }
 
@@ -246,6 +307,7 @@ mod tests {
 
         assert_eq!(result.added, vec!["Um", "Dois"]);
         assert!(result.failed.is_empty());
+        assert!(result.skipped.is_empty());
     }
 
     #[tokio::test]
@@ -284,11 +346,10 @@ mod tests {
     async fn destino_existente_e_usado_sem_criar_outro() {
         let mut destination = destination();
         // o destino tem de conhecer a playlist escolhida pelo utilizador
-        destination.playlists.push(playlist("destino-9", "Minha lista antiga"));
-        let source = source_with(
-            vec![playlist("p1", "playlist")],
-            vec![track("t1", "Um")],
-        );
+        destination
+            .playlists
+            .push(playlist("destino-9", "Minha lista antiga"));
+        let source = source_with(vec![playlist("p1", "playlist")], vec![track("t1", "Um")]);
 
         let result = TransferPlaylist::new(&source, &destination)
             .execute(
@@ -307,10 +368,7 @@ mod tests {
 
     #[tokio::test]
     async fn destino_existente_inexistente_devolve_erro() {
-        let source = source_with(
-            vec![playlist("p1", "playlist")],
-            vec![track("t1", "Um")],
-        );
+        let source = source_with(vec![playlist("p1", "playlist")], vec![track("t1", "Um")]);
         let destination = destination();
 
         let err = TransferPlaylist::new(&source, &destination)
@@ -354,7 +412,11 @@ mod tests {
 
         let source = source_with(
             vec![playlist("p1", "playlist")],
-            vec![track("t1", "Um"), track("t2", "Dois"), track("t3", "Três")],
+            vec![
+                track("t1", "Um"),
+                track("t2", "Dois"),
+                track("t3", "Três"),
+            ],
         );
         let destination = destination();
 
@@ -372,5 +434,48 @@ mod tests {
 
         assert_eq!(events.load(Ordering::SeqCst), 3);
         assert_eq!(last_done.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn faixa_ja_no_destino_nao_e_duplicada() {
+        let mut destination = destination();
+        destination.playlists.push(playlist("destino-1", "já existente"));
+        destination.existing.push("serviço://faixa/t1".to_string());
+
+        let source = source_with(
+            vec![playlist("p1", "playlist")],
+            vec![track("t1", "Um"), track("t2", "Dois")],
+        );
+
+        let result = TransferPlaylist::new(&source, &destination)
+            .execute(
+                "p1",
+                Destination::Existing {
+                    playlist_id: "destino-1".to_string(),
+                },
+                &options(false),
+                None,
+            )
+            .await
+            .expect("transferência não deve falhar");
+
+        assert_eq!(result.added, vec!["Dois"]);
+        assert_eq!(result.skipped, vec!["Um"]);
+    }
+
+    #[tokio::test]
+    async fn falha_de_rede_tem_segunda_tentativa() {
+        let mut destination = destination();
+        // só falha na primeira chamada: o retry tem de salvar a faixa
+        destination.reject_once.push("t1".into());
+        let source = source_with(vec![playlist("p1", "playlist")], vec![track("t1", "Um")]);
+
+        let result = TransferPlaylist::new(&source, &destination)
+            .execute("p1", Destination::New, &options(false), None)
+            .await
+            .expect("transferência não deve falhar");
+
+        assert_eq!(result.added, vec!["Um"], "o retry devia ter recuperado");
+        assert!(result.failed.is_empty());
     }
 }

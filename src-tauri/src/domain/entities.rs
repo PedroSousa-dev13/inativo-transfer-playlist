@@ -17,6 +17,8 @@ pub struct Track {
 pub struct TransferResult {
     /// Títulos das faixas adicionadas no destino.
     pub added: Vec<String>,
+    /// Títulos das faixas que já estavam no destino (não duplicadas).
+    pub skipped: Vec<String>,
     /// Títulos das faixas que falharam, com o motivo.
     pub failed: Vec<String>,
 }
