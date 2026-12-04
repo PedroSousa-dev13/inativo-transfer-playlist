@@ -82,30 +82,29 @@ async function hasSession(service: Service): Promise<boolean> {
 }
 
 /**
- * Passo 2 e 5: escolher a plataforma redireciona logo para a página de
- * autorização do serviço. Se não houver sessão (ou o utilizador cancelar),
- * fica o botão "Autorizar" para tentar de novo.
+ * Escolher uma plataforma abre **imediatamente** a página de autorização
+ * desse serviço, sem ecrãs intermédios. Se o login falhar ou for cancelado,
+ * volta-se ao passo anterior com o motivo — basta clicar outra vez.
  */
 async function ensureLogin(service: Service): Promise<boolean> {
   if (await hasSession(service)) {
     return true;
   }
 
-  show(service === wizard.source ? "step-login" : "step-destination-login");
-  await doLogin(service);
-
-  return await hasSession(service);
+  const backTo = service === wizard.source ? "step-source" : "step-destination";
+  await doLogin(service, backTo);
+  return hasSession(service);
 }
 
-async function doLogin(service: Service) {
+async function doLogin(service: Service, backTo: string) {
   setStatus(`a abrir a autorização de ${fill(service)}…`);
   try {
     setStatus(await invoke<string>("sign_in", { service }));
     await afterLogin(service);
   } catch (error) {
-    // sem .env ou sessão negada: fica no passo de login com o motivo
+    // sem .env, login recusado ou janela fechada: volta ao passo anterior
     setStatus(`autorização não iniciada: ${error}`);
-    show(service === wizard.source ? "step-login" : "step-destination-login");
+    show(backTo);
   }
 }
 
@@ -245,10 +244,10 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   document.querySelector("#do-login")!.addEventListener("click", () =>
-    doLogin(wizard.source!),
+    doLogin(wizard.source!, "step-source"),
   );
   document.querySelector("#do-destination-login")!.addEventListener("click", () =>
-    doLogin(wizard.destination!),
+    doLogin(wizard.destination!, "step-destination"),
   );
   document.querySelector("#reload-source-playlists")!.addEventListener("click", () =>
     showSourcePlaylists(),
