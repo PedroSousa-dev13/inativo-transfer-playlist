@@ -74,10 +74,16 @@ function renderPlaylistChoice(
 
 /** Passo 2 e 5: login com sessão de 7 dias. */
 async function ensureLogin(service: Service): Promise<boolean> {
-  if (await invoke<boolean>("authorized", { service })) {
-    return true;
+  try {
+    if (await invoke<boolean>("authorized", { service })) {
+      return true;
+    }
+    show("step-login");
+    setStatus("é preciso autorizar — falta configurar o .env ou a sessão expirou");
+  } catch (error) {
+    show("step-login");
+    setStatus(`não foi possível verificar a sessão: ${error}`);
   }
-  show("step-login");
   return false;
 }
 
@@ -88,6 +94,7 @@ async function doLogin(service: Service) {
     await afterLogin(service);
   } catch (error) {
     setStatus(`autorização falhou: ${error}`);
+    show("step-login");
   }
 }
 
@@ -207,9 +214,7 @@ window.addEventListener("DOMContentLoaded", () => {
       wizard.source = el.dataset.service as Service;
       document.querySelector<HTMLElement>("#login-service")!.textContent =
         fill(wizard.source);
-      if (!(await ensureLogin(wizard.source))) {
-        setStatus("é preciso autorizar a origem");
-      }
+      await ensureLogin(wizard.source);
     });
   }
 
@@ -224,11 +229,16 @@ window.addEventListener("DOMContentLoaded", () => {
         "#destination-login-service",
       )!.textContent = fill(wizard.destination);
 
-      if (await invoke<boolean>("authorized", { service: wizard.destination })) {
-        await showTargetStep();
-      } else {
+      try {
+        if (await invoke<boolean>("authorized", { service: wizard.destination })) {
+          await showTargetStep();
+        } else {
+          show("step-destination-login");
+          setStatus("é preciso autorizar o destino");
+        }
+      } catch (error) {
         show("step-destination-login");
-        setStatus("é preciso autorizar o destino");
+        setStatus(`não foi possível verificar a sessão: ${error}`);
       }
     });
   }

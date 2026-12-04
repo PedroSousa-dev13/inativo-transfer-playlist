@@ -15,18 +15,25 @@ pub fn check_backend() -> String {
 }
 
 /// `true` se o serviço tem sessão válida (login feito há menos de 7 dias).
+///
+/// Sem `.env` não há sessão — devolve `false` em vez de erro, para a UI
+/// mostrar o passo de autorização em vez de ficar sem resposta.
 #[tauri::command]
 pub async fn authorized(service: String) -> Result<bool, String> {
     let store = KeyringTokenStore;
 
     match service.as_str() {
         "youtube" => {
-            let provider = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
-            Ok(provider.is_authorized().await)
+            let Ok(config) = YouTubeConfig::from_env() else {
+                return Ok(false);
+            };
+            Ok(YouTubeProvider::new(config, &store).is_authorized().await)
         }
         "spotify" => {
-            let provider = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
-            Ok(provider.is_authorized().await)
+            let Ok(config) = SpotifyConfig::from_env() else {
+                return Ok(false);
+            };
+            Ok(SpotifyProvider::new(config, &store).is_authorized().await)
         }
         other => Err(format!("serviço desconhecido: {other}")),
     }
