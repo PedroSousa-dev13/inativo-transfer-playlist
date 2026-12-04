@@ -1,4 +1,5 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 type Service = "youtube" | "spotify";
 
@@ -12,6 +13,12 @@ interface TransferResult {
   /** Já estavam no destino — não duplicadas. */
   skipped: string[];
   failed: string[];
+}
+
+/** Estado da configuração OAuth de um serviço. */
+interface ConfigStatus {
+  configured: boolean;
+  redirect_uri: string;
 }
 
 /** Progresso enviado pelo backend, faixa a faixa. */
@@ -32,6 +39,10 @@ interface Wizard {
 }
 
 const wizard: Wizard = {};
+
+/** Serviço cujas credenciais estão a ser configuradas e passo para onde voltar. */
+let setupService: Service | undefined;
+let setupBackTo = "step-source";
 
 function setStatus(text: string) {
   const el = document.querySelector("#status");
@@ -89,30 +100,83 @@ async function hasSession(service: Service): Promise<boolean> {
   }
 }
 
+/** `true` se o serviço já tem Client ID/Secret guardados no keyring. */
+async function isConfigured(service: Service): Promise<boolean> {
+  try {
+    const status = await invoke<ConfigStatus>("config_status", { service });
+    return status.configured;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Escolher uma plataforma abre **imediatamente** a página de autorização
- * desse serviço, sem ecrãs intermédios. Se o login falhar ou for cancelado,
- * volta-se ao passo anterior com o motivo — basta clicar outra vez.
+ * desse serviço, sem ecrãs intermédios. Se ainda faltarem as credenciais OAuth,
+ * mostra a configuração em vez do erro técnico.
  */
 async function ensureLogin(service: Service): Promise<boolean> {
+  const backTo = service === wizard.source ? "step-source" : "step-destination";
+
+  if (!(await isConfigured(service))) {
+    await showSetup(service, backTo);
+    return false;
+  }
+
   if (await hasSession(service)) {
     return true;
   }
 
-  const backTo = service === wizard.source ? "step-source" : "step-destination";
   await doLogin(service, backTo);
   return hasSession(service);
 }
 
 async function doLogin(service: Service, backTo: string) {
-  setStatus(`a abrir a autorização de ${fill(service)}…`);
+  setStatus(`a abrir a autorização de ${fill(service)} no teu browser…`);
   try {
     setStatus(await invoke<string>("sign_in", { service }));
     await afterLogin(service);
   } catch (error) {
-    // sem .env, login recusado ou janela fechada: volta ao passo anterior
-    setStatus(`autorização não iniciada: ${error}`);
+    const message = String(error);
+    if (message.startsWith("CONFIG_MISSING:")) {
+      await showSetup(service, backTo);
+      return;
+    }
+    // login recusado ou janela fechada: volta ao passo anterior
+    setStatus(`autorização não iniciada: ${message}`);
     show(backTo);
+  }
+}
+
+/** Ecrã de configuração inicial: pede as credenciais OAuth do serviço. */
+async function showSetup(service: Service, backTo: string) {
+  setupService = service;
+  setupBackTo = backTo;
+  const label = fill(service);
+
+  document.querySelector("#setup-service")!.textContent = label;
+  document.querySelector("#setup-provider")!.textContent = label;
+  document.querySelector<HTMLElement>("#setup-youtube-guide")!.hidden =
+    service !== "youtube";
+  document.querySelector<HTMLElement>("#setup-spotify-guide")!.hidden =
+    service !== "spotify";
+  document.querySelector<HTMLInputElement>("#setup-client-id")!.value = "";
+  document.querySelector<HTMLInputElement>("#setup-client-secret")!.value = "";
+
+  const error = document.querySelector<HTMLElement>("#setup-error")!;
+  error.hidden = true;
+  error.textContent = "";
+
+  show("step-setup");
+  setStatus(`configuração necessária para ${label}`);
+
+  const redirect = document.querySelector("#setup-redirect")!;
+  redirect.textContent = "…";
+  try {
+    const status = await invoke<ConfigStatus>("config_status", { service });
+    redirect.textContent = status.redirect_uri;
+  } catch {
+    redirect.textContent = "(ver README)";
   }
 }
 
@@ -257,6 +321,37 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelector("#do-destination-login")!.addEventListener("click", () =>
     doLogin(wizard.destination!, "step-destination"),
   );
+
+  // configuração inicial: guarda as chaves no keyring e abre logo a autorização
+  document.querySelector("#setup-form")!.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!setupService) return;
+
+    const error = document.querySelector<HTMLElement>("#setup-error")!;
+    error.hidden = true;
+
+    try {
+      await invoke("save_config", {
+        service: setupService,
+        clientId: document.querySelector<HTMLInputElement>("#setup-client-id")!.value,
+        clientSecret: document.querySelector<HTMLInputElement>("#setup-client-secret")!.value,
+      });
+      await doLogin(setupService, setupBackTo);
+    } catch (e) {
+      error.textContent = String(e);
+      error.hidden = false;
+    }
+  });
+  document.querySelector("#setup-cancel")!.addEventListener("click", () =>
+    show(setupBackTo),
+  );
+  for (const el of document.querySelectorAll<HTMLAnchorElement>("[data-open-url]")) {
+    el.addEventListener("click", (event) => {
+      event.preventDefault();
+      void openUrl(el.dataset.openUrl!);
+    });
+  }
+
   document.querySelector("#reload-source-playlists")!.addEventListener("click", () =>
     showSourcePlaylists(wizard.source!),
   );

@@ -1,29 +1,39 @@
 use crate::domain::entities::{Playlist, Track};
 use crate::domain::ports::{MusicProvider, TokenStore};
 use crate::infrastructure::oauth::{OAuthClient, OAuthConfig};
-use crate::infrastructure::providers::{SearchHit, pick_best};
+use crate::infrastructure::providers::{SearchHit, pick_best, setting};
 
-/// Configuração OAuth do Spotify, vinda de variáveis de ambiente.
+/// Configuração OAuth do Spotify.
 ///
-/// `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI`.
+/// Lida do keyring (definida na própria app) ou, em desenvolvimento, de
+/// `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` e `SPOTIFY_REDIRECT_URI`.
 pub struct SpotifyConfig {
     pub client_id: String,
     pub client_secret: String,
     pub redirect_uri: String,
 }
 
+/// URI que tem de estar registado no dashboard do Spotify.
+///
+/// O Spotify já não aceita `localhost`: exige o IP de loopback explícito.
+pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8915/callback";
+
 impl SpotifyConfig {
-    pub fn from_env() -> Result<Self, String> {
+    pub fn load(store: &dyn TokenStore) -> Result<Self, String> {
         Ok(Self {
-            client_id: required("SPOTIFY_CLIENT_ID")?,
-            client_secret: required("SPOTIFY_CLIENT_SECRET")?,
-            redirect_uri: required("SPOTIFY_REDIRECT_URI")?,
+            client_id: setting(store, "spotify", "client_id", "SPOTIFY_CLIENT_ID")
+                .ok_or("Client ID do Spotify em falta")?,
+            client_secret: setting(store, "spotify", "client_secret", "SPOTIFY_CLIENT_SECRET")
+                .ok_or("Client Secret do Spotify em falta")?,
+            redirect_uri: redirect_uri(store),
         })
     }
 }
 
-fn required(name: &str) -> Result<String, String> {
-    std::env::var(name).map_err(|_| format!("{name} não está definida (ver .env.example)"))
+/// Redirect efetivo: o guardado na app, o do `.env` ou o padrão.
+pub fn redirect_uri(store: &dyn TokenStore) -> String {
+    setting(store, "spotify", "redirect_uri", "SPOTIFY_REDIRECT_URI")
+        .unwrap_or_else(|| DEFAULT_REDIRECT_URI.to_string())
 }
 
 /// Spotify serve de origem (leitura) e de destino (escrita).
@@ -47,6 +57,7 @@ impl<'a> SpotifyProvider<'a> {
                     // reautorizar a app (novo consentimento).
                     scope: "playlist-mod-private playlist-mod-public playlist-read-private user-read-private"
                         .to_string(),
+                    extra_auth_params: &[],
                 },
                 store,
             ),
@@ -106,18 +117,14 @@ impl<'a> SpotifyProvider<'a> {
             .map_err(|e| format!("resposta do Spotify inválida: {e}"))
     }
 
-    /// Cria a playlist na conta do utilizador (é preciso o id do utilizador).
+    /// Cria a playlist na conta do utilizador.
+    ///
+    /// Endpoint novo (`POST /me/playlists`): a partir de 2026 o Spotify deixou
+    /// de aceitar `POST /users/{id}/playlists` em apps de desenvolvimento.
     async fn create_playlist_for_user(&self, title: &str) -> Result<Playlist, String> {
-        let me = self.get("https://api.spotify.com/v1/me").await?;
-        let user_id = me
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or("resposta do Spotify sem id de utilizador")?
-            .to_string();
-
         let created = self
             .post_json(
-                &format!("https://api.spotify.com/v1/users/{user_id}/playlists"),
+                "https://api.spotify.com/v1/me/playlists",
                 &serde_json::json!({"name": title, "public": false}),
             )
             .await?;
@@ -199,7 +206,9 @@ fn parse_tracks(body: &serde_json::Value) -> Result<Vec<Track>, String> {
     items
         .iter()
         .filter_map(|item| {
-            let track = item.get("track")?;
+            // 2026: o campo passou de `track` para `item`; aceitamos os dois
+            // para continuar a funcionar com apps antigas (grandfathered).
+            let track = item.get("item").or_else(|| item.get("track"))?;
             let title = track.get("name")?.as_str()?;
             // primeiro artista é o mais representativo da faixa
             let artist = track
@@ -234,9 +243,9 @@ impl MusicProvider for SpotifyProvider<'_> {
     }
 
     async fn tracks(&self, playlist_id: &str) -> Result<Vec<Track>, String> {
-        // o Spotify pagina pelo campo `next` até deixar de haver página
-        let mut url =
-            format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks?limit=100");
+        // o Spotify pagina pelo campo `next` até deixar de haver página.
+        // 2026: `/tracks` passou a `/items`.
+        let mut url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/items?limit=100");
         let mut tracks = Vec::new();
 
         for _ in 0..MAX_PAGES {
@@ -268,7 +277,8 @@ impl MusicProvider for SpotifyProvider<'_> {
     ///
     /// Devolve um resultado por faixa, na mesma ordem.
     async fn add_resolved(&self, playlist_id: &str, ids: &[String]) -> Vec<Result<(), String>> {
-        let url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks");
+        // 2026: `/tracks` passou a `/items` (mesmo corpo `uris`).
+        let url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/items");
         let mut outcomes: Vec<Result<(), String>> = Vec::with_capacity(ids.len());
 
         for batch in ids.chunks(ADD_BATCH_SIZE) {
@@ -310,6 +320,20 @@ impl SpotifyProvider<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infrastructure::token_store::MemoryTokenStore;
+
+    #[test]
+    fn config_carrega_do_keyring() {
+        let store = MemoryTokenStore::new();
+        store.set("spotify", "client_id", "id-123").unwrap();
+        store.set("spotify", "client_secret", "segredo").unwrap();
+
+        let config = SpotifyConfig::load(&store).unwrap();
+
+        assert_eq!(config.client_id, "id-123");
+        assert_eq!(config.client_secret, "segredo");
+        assert_eq!(config.redirect_uri, DEFAULT_REDIRECT_URI);
+    }
 
     fn track(title: &str, artist: &str) -> Track {
         Track {
@@ -382,6 +406,25 @@ mod tests {
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, "6DVClG7rbHIt0WSesBelzG");
         assert_eq!(tracks[0].title, "Master of Puppets");
+        assert_eq!(tracks[0].artist, "Metallica");
+    }
+
+    #[test]
+    fn le_faixas_do_formato_novo_de_2026() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"items":[
+                {"item":{"id":"abc","name":"Nothing Else Matters",
+                 "artists":[{"name":"Metallica"}]}},
+                {"item":null}
+            ]}"#,
+        )
+        .unwrap();
+
+        let tracks = parse_tracks(&body).unwrap();
+
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "abc");
+        assert_eq!(tracks[0].title, "Nothing Else Matters");
         assert_eq!(tracks[0].artist, "Metallica");
     }
 

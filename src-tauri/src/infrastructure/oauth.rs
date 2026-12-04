@@ -13,12 +13,15 @@ pub struct OAuthConfig {
     pub client_secret: String,
     pub redirect_uri: String,
     pub scope: String,
+    /// Parâmetros extra do serviço (ex.: o Google precisa de
+    /// `access_type=offline` para devolver refresh token).
+    pub extra_auth_params: &'static [(&'static str, &'static str)],
 }
 
 /// Cliente OAuth 2.0 (authorization code) para qualquer serviço.
 ///
-/// A decisão de arquitetura foi **webview nativa**: abrimos uma janela webview
-/// da própria app na página de consentimento e capturamos o redirect.
+/// A autorização abre no **browser do sistema** (onde o utilizador já tem
+/// sessão) e o redirect é apanhado por um servidor loopback temporário.
 ///
 /// Serve o YouTube (endpoints Google) e o Spotify; só muda a configuração.
 pub struct OAuthClient<'a> {
@@ -35,11 +38,17 @@ impl<'a> OAuthClient<'a> {
     pub fn auth_url(&self) -> String {
         let mut url = reqwest::Url::parse(&self.config.authorize_url)
             .expect("URL de autorização inválida na configuração");
-        url.query_pairs_mut()
-            .append_pair("client_id", &self.config.client_id)
-            .append_pair("redirect_uri", &self.config.redirect_uri)
-            .append_pair("response_type", "code")
-            .append_pair("scope", &self.config.scope);
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("client_id", &self.config.client_id)
+                .append_pair("redirect_uri", &self.config.redirect_uri)
+                .append_pair("response_type", "code")
+                .append_pair("scope", &self.config.scope);
+            for (key, value) in self.config.extra_auth_params {
+                query.append_pair(key, value);
+            }
+        }
         url.to_string()
     }
 
@@ -212,59 +221,115 @@ fn token_string(body: &serde_json::Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("resposta de token sem {key}"))
 }
 
-/// Abre a janela de consentimento numa webview e devolve o código de autorização.
+/// Abre a página de consentimento no browser do sistema e devolve o código
+/// de autorização apanhado por um servidor loopback temporário.
 ///
-/// Devolve erro se o utilizador fechar a janela sem concluir (o canal fecha).
-pub async fn authorize_in_webview(
+/// O servidor só escuta no endereço do `redirect_uri` e encerra após o
+/// primeiro callback válido (ou ao fim de 5 minutos).
+pub async fn authorize_in_browser(
     app: &tauri::AppHandle,
     auth_url: &str,
     redirect_uri: &str,
 ) -> Result<String, String> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    use tauri_plugin_opener::OpenerExt;
+    use tokio::io::AsyncReadExt;
 
-    let url = reqwest::Url::parse(auth_url).map_err(|e| e.to_string())?;
-    let redirect_prefix = redirect_uri.to_string();
+    let redirect =
+        reqwest::Url::parse(redirect_uri).map_err(|e| format!("redirect URI inválido: {e}"))?;
+    let port = redirect
+        .port_or_known_default()
+        .ok_or("redirect URI sem porta")?;
+    let callback_path = redirect.path().to_string();
 
-    // mpsc (e não oneshot) porque dois handlers diferentes podem fechar o canal:
-    // a navegação para o redirect e o fecho da janela pelo utilizador.
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("não foi possível abrir a porta {port} para o callback: {e}"))?;
 
-    let navigation_tx = tx.clone();
-    let window = WebviewWindowBuilder::new(app, "oauth", WebviewUrl::External(url))
-        .title("Iniciar sessão")
-        .on_navigation(move |url| {
-            if url.as_str().starts_with(&redirect_prefix) {
-                let _ = navigation_tx.try_send(url.as_str().to_string());
-                return false; // não deixa a webview navegar para o redirect
-            }
-            true
-        })
-        .build()
-        .map_err(|e| format!("não foi possível abrir a janela de sessão: {e}"))?;
+    app.opener()
+        .open_url(auth_url.to_string(), None::<&str>)
+        .map_err(|e| format!("não foi possível abrir o browser: {e}"))?;
 
-    // fechar a janela sem autorizar tem de desbloquear o comando
-    let close_tx = tx.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { .. } = event {
-            let _ = close_tx.try_send(String::new());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+
+    loop {
+        let Ok(Ok((mut stream, _))) = tokio::time::timeout_at(deadline, listener.accept()).await
+        else {
+            return Err("autenticação cancelada ou expirada".to_string());
+        };
+
+        // 5s por ligação: um "preconnect" do browser não pode bloquear o callback.
+        let mut buffer = vec![0u8; 8192];
+        let Ok(Ok(read)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buffer)).await
+        else {
+            continue;
+        };
+
+        let request = String::from_utf8_lossy(&buffer[..read]);
+        let Some(target) = request_target(&request) else {
+            respond(&mut stream, "400 Bad Request", "Pedido inválido.").await;
+            continue;
+        };
+
+        let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1:{port}{target}")) else {
+            respond(&mut stream, "400 Bad Request", "Pedido inválido.").await;
+            continue;
+        };
+
+        if url.path() != callback_path {
+            respond(&mut stream, "404 Not Found", "Nada aqui.").await;
+            continue;
         }
-    });
 
-    let redirect = match rx.recv().await {
-        Some(url) if !url.is_empty() => url,
-        Some(_) => {
-            let _ = window.close();
-            return Err("autenticação cancelada".to_string());
+        if url.query_pairs().any(|(key, _)| key == "error") {
+            respond(
+                &mut stream,
+                "200 OK",
+                "Autorização recusada. Podes fechar esta janela e voltar à aplicação.",
+            )
+            .await;
+            return Err("autenticação recusada no serviço".to_string());
         }
-        None => {
-            let _ = window.close();
-            return Err("autenticação cancelada".to_string());
-        }
-    };
-    let _ = window.close();
 
-    OAuthClient::extract_code(&redirect)
-        .ok_or_else(|| "o serviço não devolveu código de autorização".to_string())
+        let Some(code) = OAuthClient::extract_code(url.as_str()) else {
+            respond(
+                &mut stream,
+                "200 OK",
+                "O serviço não devolveu código de autorização. Podes fechar esta janela e voltar à aplicação.",
+            )
+            .await;
+            return Err("o serviço não devolveu código de autorização".to_string());
+        };
+
+        respond(
+            &mut stream,
+            "200 OK",
+            "Autorização concluída. Podes fechar esta janela e voltar à aplicação.",
+        )
+        .await;
+        return Ok(code);
+    }
+}
+
+/// Alvo do pedido HTTP (`GET /callback?code=... HTTP/1.1` → `/callback?...`).
+fn request_target(request: &str) -> Option<&str> {
+    request.lines().next()?.split_whitespace().nth(1)
+}
+
+async fn respond(stream: &mut tokio::net::TcpStream, status: &str, message: &str) {
+    use tokio::io::AsyncWriteExt;
+
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Transfer Playlist</title>\
+         <body style=\"font-family:system-ui;padding:3rem;text-align:center\">\
+         <h1>Transfer Playlist</h1><p>{message}</p></body>"
+    );
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.flush().await;
 }
 
 #[cfg(test)]
@@ -282,6 +347,7 @@ mod tests {
                 client_secret: "segredo".into(),
                 redirect_uri: "http://localhost/cb".into(),
                 scope: "escopo".into(),
+                extra_auth_params: &[],
             },
             store,
         )
@@ -338,5 +404,18 @@ mod tests {
     #[test]
     fn url_invalido_devolve_none() {
         assert_eq!(OAuthClient::extract_code("não é um url"), None);
+    }
+
+    #[test]
+    fn extrai_o_alvo_do_pedido_http() {
+        let request = "GET /callback?code=abc&scope=x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+        assert_eq!(request_target(request), Some("/callback?code=abc&scope=x"));
+    }
+
+    #[test]
+    fn pedido_sem_alvo_devolve_none() {
+        assert_eq!(request_target(""), None);
+        assert_eq!(request_target("GET"), None);
     }
 }

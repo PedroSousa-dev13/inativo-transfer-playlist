@@ -1,6 +1,24 @@
 pub mod spotify;
 pub mod youtube;
 
+use crate::domain::ports::TokenStore;
+
+/// Configuração de OAuth: o que o utilizador guardou na app (keyring) primeiro,
+/// e as variáveis de ambiente (`.env`, útil em desenvolvimento) como alternativa.
+pub(crate) fn setting(
+    store: &dyn TokenStore,
+    service: &str,
+    key: &str,
+    env: &str,
+) -> Option<String> {
+    store
+        .get(service, key)
+        .ok()
+        .flatten()
+        .or_else(|| std::env::var(env).ok())
+        .filter(|value| !value.trim().is_empty())
+}
+
 /// Candidato devolvido pela busca de um serviço.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {

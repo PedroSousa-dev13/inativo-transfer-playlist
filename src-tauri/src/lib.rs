@@ -17,6 +17,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             interfaces::commands::check_backend,
+            interfaces::commands::config_status,
+            interfaces::commands::save_config,
             interfaces::commands::authorized,
             interfaces::commands::sign_in,
             interfaces::commands::list_playlists,

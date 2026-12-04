@@ -30,9 +30,9 @@ Cofre Obsidian: `C:\Users\pedri\Desktop\Cofres\Transfer_Playlist`. Regras comple
 
 ## Decisões já tomadas
 
-- Objetivo: transferir playlists YouTube ↔ Spotify (e mais tarde Deezer/outros). Nunca expor credenciais.
+- Objetivo: transferir playlists YouTube ↔ Spotify. Deezer está fora de âmbito (portal de developers fechado a novas apps desde 2024). Nunca expor credenciais.
 - Desktop nativa com Tauri, backend Rust (`src-tauri/`), frontend TS em `src/`.
 - Clean Architecture (sem MVC) — ver camadas e proibições em `Transfer Playlist - Guia para Agentes.md`.
-- OAuth: webview nativa. Tokens: keyring do sistema (a implementar em `infrastructure`).
+- OAuth: browser do sistema com servidor loopback. Tokens: keyring do sistema (em `infrastructure`).
 - Primeiro caminho: YouTube → Spotify; depois Spotify → YouTube.
 - `.gitignore` passa a incluir `node_modules/`, `dist/`, `src-tauri/target/` e ficheiros `.env*` — nunca versionar segredos.

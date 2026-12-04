@@ -1,29 +1,37 @@
 use crate::domain::entities::{Playlist, Track};
 use crate::domain::ports::{MusicProvider, TokenStore};
 use crate::infrastructure::oauth::{OAuthClient, OAuthConfig};
-use crate::infrastructure::providers::{SearchHit, pick_best};
+use crate::infrastructure::providers::{SearchHit, pick_best, setting};
 
-/// Configuração OAuth do YouTube, vinda de variáveis de ambiente.
+/// Configuração OAuth do YouTube.
 ///
-/// `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI`.
+/// Lida do keyring (definida na própria app) ou, em desenvolvimento, de
+/// `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` e `YOUTUBE_REDIRECT_URI`.
 pub struct YouTubeConfig {
     pub client_id: String,
     pub client_secret: String,
     pub redirect_uri: String,
 }
 
+/// URI que tem de estar registado na consola do Google.
+pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8914/callback";
+
 impl YouTubeConfig {
-    pub fn from_env() -> Result<Self, String> {
+    pub fn load(store: &dyn TokenStore) -> Result<Self, String> {
         Ok(Self {
-            client_id: required("YOUTUBE_CLIENT_ID")?,
-            client_secret: required("YOUTUBE_CLIENT_SECRET")?,
-            redirect_uri: required("YOUTUBE_REDIRECT_URI")?,
+            client_id: setting(store, "youtube", "client_id", "YOUTUBE_CLIENT_ID")
+                .ok_or("Client ID do YouTube em falta")?,
+            client_secret: setting(store, "youtube", "client_secret", "YOUTUBE_CLIENT_SECRET")
+                .ok_or("Client Secret do YouTube em falta")?,
+            redirect_uri: redirect_uri(store),
         })
     }
 }
 
-fn required(name: &str) -> Result<String, String> {
-    std::env::var(name).map_err(|_| format!("{name} não está definida (ver .env.example)"))
+/// Redirect efetivo: o guardado na app, o do `.env` ou o padrão.
+pub fn redirect_uri(store: &dyn TokenStore) -> String {
+    setting(store, "youtube", "redirect_uri", "YOUTUBE_REDIRECT_URI")
+        .unwrap_or_else(|| DEFAULT_REDIRECT_URI.to_string())
 }
 
 /// Limite de páginas lidas por playlist (o YouTube paginada a 50).
@@ -49,6 +57,8 @@ impl<'a> YouTubeProvider<'a> {
                     // shortcut: mudar de escopos obriga o utilizador a
                     // reautorizar a app (novo consentimento).
                     scope: "https://www.googleapis.com/auth/youtube.force-ssl".to_string(),
+                    // sem isto o Google não devolve refresh token
+                    extra_auth_params: &[("access_type", "offline")],
                 },
                 store,
             ),
@@ -299,6 +309,20 @@ impl MusicProvider for YouTubeProvider<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infrastructure::token_store::MemoryTokenStore;
+
+    #[test]
+    fn config_carrega_do_keyring() {
+        let store = MemoryTokenStore::new();
+        store.set("youtube", "client_id", "id-123").unwrap();
+        store.set("youtube", "client_secret", "segredo").unwrap();
+
+        let config = YouTubeConfig::load(&store).unwrap();
+
+        assert_eq!(config.client_id, "id-123");
+        assert_eq!(config.client_secret, "segredo");
+        assert_eq!(config.redirect_uri, DEFAULT_REDIRECT_URI);
+    }
 
     #[test]
     fn le_playlists_da_resposta() {

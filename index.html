@@ -43,7 +43,82 @@
         </div>
       </section>
 
-      <!-- 2. autorização da origem -->
+      <!-- 2. configuração inicial (credenciais OAuth) -->
+      <section id="step-setup" class="step" hidden>
+        <h2 class="step-heading">Configurar <span id="setup-service"></span></h2>
+        <p class="step-note">
+          O <span id="setup-provider"></span> só mostra a página de login a
+          aplicações registadas. Cria uma app OAuth gratuita uma vez e cola aqui
+          as duas chaves — ficam guardadas no cofre do Windows, nunca no projeto.
+        </p>
+
+        <details class="setup-guide">
+          <summary>Como obter as chaves (5 minutos)</summary>
+          <ol id="setup-youtube-guide">
+            <li>
+              Abre a
+              <a href="#" data-open-url="https://console.cloud.google.com/apis/credentials">Consola do Google Cloud</a>
+              e cria um projeto.
+            </li>
+            <li>
+              Em <strong>APIs e serviços → Biblioteca</strong>, ativa a
+              <strong>YouTube Data API v3</strong>.
+            </li>
+            <li>
+              Em <strong>Ecrã de consentimento OAuth</strong>, escolhe
+              <strong>Externo</strong> e adiciona o teu email como utilizador de teste.
+            </li>
+            <li>
+              Cria credenciais → <strong>ID do cliente OAuth</strong> → tipo
+              <strong>Aplicação de desktop</strong>. Neste tipo o Google não pede
+              redirect URI; o valor abaixo é o que a app usa.
+            </li>
+            <li>
+              Copia o <strong>Client ID</strong> e o <strong>Client Secret</strong>
+              para os campos abaixo.
+            </li>
+          </ol>
+          <ol id="setup-spotify-guide" hidden>
+            <li>
+              Abre o
+              <a href="#" data-open-url="https://developer.spotify.com/dashboard">Dashboard do Spotify</a>
+              e cria uma app.
+            </li>
+            <li>
+              Em <strong>Redirect URIs</strong>, adiciona o valor mostrado abaixo.
+            </li>
+            <li>
+              Copia o <strong>Client ID</strong> e o <strong>Client Secret</strong>
+              para os campos abaixo.
+            </li>
+          </ol>
+        </details>
+
+        <form id="setup-form" class="setup-form">
+          <label class="field">
+            <span>Client ID</span>
+            <input id="setup-client-id" type="text" autocomplete="off" spellcheck="false" required />
+          </label>
+          <label class="field">
+            <span>Client Secret</span>
+            <input id="setup-client-secret" type="password" autocomplete="off" required />
+          </label>
+          <p class="step-note">
+            Redirect URI usado pela app: <code id="setup-redirect"></code>
+          </p>
+          <p class="step-note">
+            Ao continuares, a autorização abre no teu browser habitual — podes
+            voltar à app quando terminar.
+          </p>
+          <p id="setup-error" class="result" hidden></p>
+          <div class="actions">
+            <button class="button primary" type="submit">Guardar e autorizar</button>
+            <button id="setup-cancel" class="button" type="button">Voltar</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 3. autorização da origem -->
       <section id="step-login" class="step" hidden>
         <h2 class="step-heading">2. Autorizar <span id="login-service"></span></h2>
         <p class="step-note">

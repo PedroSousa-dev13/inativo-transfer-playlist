@@ -40,4 +40,7 @@ pub trait TokenStore: Send + Sync {
     fn get(&self, service: &str, key: &str) -> Result<Option<String>, String>;
 
     fn set(&self, service: &str, key: &str, value: &str) -> Result<(), String>;
+
+    /// Apaga uma entrada; não falha se ela não existir.
+    fn remove(&self, service: &str, key: &str) -> Result<(), String>;
 }

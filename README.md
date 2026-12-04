@@ -2,7 +2,8 @@
 
 Aplicação **desktop** (Rust + Tauri) que transfere playlists entre o **YouTube** e o
 **Spotify**, nos dois sentidos. Toda a lógica corre no teu computador: os tokens
-ficam no keyring do sistema e a autorização é feita numa webview da própria app.
+ficam no keyring do sistema e a autorização abre no browser do sistema
+(onde a sessão do Google/Spotify já está iniciada).
 
 > Não é uma aplicação web: não há servidor, domínio nem deploy.
 
@@ -11,6 +12,8 @@ ficam no keyring do sistema e a autorização é feita numa webview da própria 
 - Assistente em passos: escolhes a **origem**, autorizas, escolhes a **playlist**,
   escolhes o **destino**, autorizas, e decides se escreves numa playlist **nova**
   ou **existente**.
+- **Configuração na própria app**: no primeiro uso, colas o Client ID/Secret de cada
+  serviço; ficam no keyring do sistema (nunca no projeto) e o login abre logo a seguir.
 - **Sessão de 7 dias**: passado uma semana volta a pedir autorização.
 - **Correspondência inteligente**: procura o título exato da faixa no destino
   (normalizando maiúsculas e pontuação); se não existir, fica registada como falhada.
@@ -28,24 +31,24 @@ ficam no keyring do sistema e a autorização é feita numa webview da própria 
 
 ## Configuração
 
-1. Copia `.env.example` para `.env` e preenche (os ficheiros `.env*` nunca são versionados):
+A app pede as credenciais no primeiro uso: clicas numa plataforma, colas o
+**Client ID** e o **Client Secret** e ela abre logo a página de login. As chaves
+ficam no keyring do sistema (Windows Credential Manager / Keychain / Secret Service).
+O ecrã indica o *redirect URI* exato a registar em cada consola.
 
-   ```ini
-   YOUTUBE_CLIENT_ID=...
-   YOUTUBE_CLIENT_SECRET=...
-   YOUTUBE_REDIRECT_URI=http://localhost:8914/callback
+Para obter as chaves (uma vez só, gratuito):
 
-   SPOTIFY_CLIENT_ID=...
-   SPOTIFY_CLIENT_SECRET=...
-   SPOTIFY_REDIRECT_URI=http://localhost:8915/callback
-   ```
+1. **YouTube** — cria um projeto em [Google Cloud](https://console.cloud.google.com/),
+   ativa a *YouTube Data API v3*, configura o ecrã de consentimento (Externo) e cria
+   credenciais do tipo **Aplicação de desktop**. Usa o redirect mostrado na app.
+2. **Spotify** — cria uma app em [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard)
+   e adiciona o redirect mostrado na app.
 
-2. Regista os URIs de redirect acima nas consolas de cada serviço, e autoriza a app
-   com os teus próprios escopos (YouTube: `youtube.force-ssl`; Spotify:
-   `playlist-mod-private playlist-mod-public playlist-read-private user-read-private`).
+O guia detalhado, com o passo a passo das consolas, está no cofre Obsidian
+(nota *Guia de Credenciais*).
 
-   Como a app corre em `http://localhost`, as consolas costumam aceitar apps do tipo
-   *Desktop/installed* — confirma o tipo de cliente ao criar a app.
+> Em desenvolvimento também podes usar um `.env` (copia `.env.example`). As
+> variáveis de ambiente são apenas alternativa; o keyring tem prioridade.
 
 ## Comandos
 
@@ -81,10 +84,9 @@ plataforma nova (Deezer, etc.) é implementar a porta `MusicProvider` — o núc
 
 ## Limitações conhecidas
 
-- Correspondência por texto: pode sugirir a faixa errada em títulos repetidos.
+- Correspondência por texto: pode sugerir a faixa errada em títulos repetidos.
 - O YouTube não aceita lotes: é um pedido por faixa.
-- Playlists com mais de 50 faixas ainda não são paginadas.
-- Deezer e outras plataformas ainda não implementadas.
+- Deezer: **não é suportável** — o portal de developers está fechado a novas apps desde 2024 (sem OAuth não é possível criar playlists). Outras plataformas (Apple Music, TIDAL) têm restrições semelhantes de acesso.
 
 ## Documentação
 

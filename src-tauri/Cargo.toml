@@ -1,7 +1,7 @@
 [package]
 name = "transfer-playlist"
 version = "0.1.0"
-description = "Transfere playlists entre YouTube e Spotify (futuramente Deezer)"
+description = "Transfere playlists entre YouTube e Spotify (Deezer não é suportado: portal de developers fechado)"
 authors = ["Pedro Sousa"]
 edition = "2024"
 
@@ -25,7 +25,7 @@ serde_json = "1"
 # Fase 1: infraestrutura (OAuth, keyring, HTTP)
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 reqwest = { version = "0.12", features = ["json"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "io-util", "time"] }
 dotenvy = "0.15"
 
 

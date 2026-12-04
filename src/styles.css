@@ -452,3 +452,73 @@ body {
     transform: none;
   }
 }
+
+/* ---------- configuração inicial (credenciais OAuth) ---------- */
+
+.setup-guide {
+  width: min(560px, 100%);
+  text-align: left;
+  color: var(--text-dim);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.setup-guide summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 600;
+  text-align: center;
+}
+
+.setup-guide ol {
+  margin: 14px 0 0;
+  padding-left: 22px;
+}
+
+.setup-guide li + li {
+  margin-top: 8px;
+}
+
+.setup-guide a {
+  color: #8fb4ff;
+}
+
+.setup-form {
+  width: min(480px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  text-align: left;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.field input {
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--card-border);
+  color: var(--text);
+  font: inherit;
+}
+
+.field input:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.7);
+  outline-offset: 2px;
+}
+
+.setup-form code {
+  color: var(--text);
+  user-select: all;
+}
+
+.setup-form .actions {
+  margin-top: 4px;
+}
