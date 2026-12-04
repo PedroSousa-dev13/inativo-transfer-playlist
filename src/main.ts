@@ -44,29 +44,37 @@ function show(id: string | null) {
   }
 }
 
-function button(label: string, onClick: () => void): HTMLButtonElement {
-  const el = document.createElement("button");
-  el.type = "button";
-  el.textContent = label;
-  el.addEventListener("click", onClick);
-  return el;
-}
-
 function fill(service: Service) {
   return service === "youtube" ? "YouTube" : "Spotify";
 }
 
 function renderPlaylistChoice(
   container: HTMLUListElement,
+  service: Service,
   playlists: Playlist[],
   onPick: (playlist: Playlist) => void,
 ) {
   container.replaceChildren(
     ...playlists.map((playlist) => {
       const item = document.createElement("li");
-      item.append(
-        button(`${playlist.title} (${playlist.id})`, () => onPick(playlist)),
-      );
+      item.className = "playlist-row";
+
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "playlist-button";
+
+      const label = document.createElement("span");
+      label.className = "label";
+      label.textContent = playlist.title;
+
+      const hint = document.createElement("span");
+      hint.className = "hint";
+      hint.textContent = service === "youtube" ? "→ Spotify" : "→ YouTube";
+
+      pick.append(label, hint);
+      pick.addEventListener("click", () => onPick(playlist));
+
+      item.append(pick);
       return item;
     }),
   );
@@ -110,13 +118,13 @@ async function doLogin(service: Service, backTo: string) {
 
 async function afterLogin(service: Service) {
   if (service === wizard.source) {
-    await showSourcePlaylists();
+    await showSourcePlaylists(service);
   } else {
     await showTargetStep();
   }
 }
 
-async function showSourcePlaylists() {
+async function showSourcePlaylists(service: Service) {
   show("step-source-playlists");
   setStatus("a ler playlists…");
   const list = document.querySelector<HTMLUListElement>("#source-playlists")!;
@@ -124,7 +132,7 @@ async function showSourcePlaylists() {
     const playlists = await invoke<Playlist[]>("list_playlists", {
       service: wizard.source!,
     });
-    renderPlaylistChoice(list, playlists, (playlist) => {
+    renderPlaylistChoice(list, service, playlists, (playlist) => {
       wizard.playlist = playlist;
       show("step-destination");
     });
@@ -142,7 +150,7 @@ async function showTargetStep() {
   setStatus("autorizado. Decide como escrever no destino.");
 }
 
-async function showExistingTargets() {
+async function showExistingTargets(service: Service) {
   const list = document.querySelector<HTMLUListElement>("#target-playlists")!;
   list.hidden = false;
   setStatus("a ler playlists do destino…");
@@ -150,7 +158,7 @@ async function showExistingTargets() {
     const playlists = await invoke<Playlist[]>("list_playlists", {
       service: wizard.destination!,
     });
-    renderPlaylistChoice(list, playlists, (playlist) => {
+    renderPlaylistChoice(list, service, playlists, (playlist) => {
       wizard.target = playlist;
       wizard.targetPlaylistId = playlist.id;
       show("step-run");
@@ -250,7 +258,7 @@ window.addEventListener("DOMContentLoaded", () => {
     doLogin(wizard.destination!, "step-destination"),
   );
   document.querySelector("#reload-source-playlists")!.addEventListener("click", () =>
-    showSourcePlaylists(),
+    showSourcePlaylists(wizard.source!),
   );
   document.querySelector("#target-new")!.addEventListener("click", () => {
     delete wizard.target;
@@ -258,8 +266,10 @@ window.addEventListener("DOMContentLoaded", () => {
     show("step-run");
   });
   document.querySelector("#target-old")!.addEventListener("click", () =>
-    showExistingTargets(),
+    showExistingTargets(wizard.destination!),
   );
   document.querySelector("#run")!.addEventListener("click", runTransfer);
   document.querySelector("#restart")!.addEventListener("click", restart);
+
+  show("step-source");
 });

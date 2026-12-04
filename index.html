@@ -9,76 +9,148 @@
   </head>
 
   <body>
-    <main class="container">
-      <h1>Transfer Playlist</h1>
-      <p id="status">pronto</p>
+    <main class="app">
+      <header class="app-header">
+        <h1 class="app-title">Transfer Playlist</h1>
+        <p id="status" class="status-pill">pronto</p>
+      </header>
 
-      <!-- Passo 1: origem -->
-      <section id="step-source">
-        <h2>1. De onde vem a música?</h2>
-        <div class="row">
-          <button data-service="youtube" type="button">YouTube</button>
-          <button data-service="spotify" type="button">Spotify</button>
+      <!-- 1. origem -->
+      <section id="step-source" class="step" hidden>
+        <h2 class="step-heading">1. De onde vem a música? 🎵</h2>
+        <div class="choices">
+          <button class="choice youtube" data-service="youtube" type="button">
+            <span class="brand">
+              <svg width="34" height="24" viewBox="0 0 34 24" aria-hidden="true">
+                <rect x="0" y="2" width="34" height="20" rx="6" fill="#ff2d55"/>
+                <path d="M13.5 8 L23 12 L13.5 16 Z" fill="#0b0b0f"/>
+              </svg>
+            </span>
+            <span class="name">YouTube</span>
+          </button>
+
+          <button class="choice spotify" data-service="spotify" type="button">
+            <span class="brand">
+              <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+                <circle cx="16" cy="16" r="15" fill="#1ed760"/>
+                <path d="M9 11.5c6-1.8 12.5-1.2 17 1.6" stroke="#0b0b0f" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+                <path d="M11 16.4c4.8-1.4 10-0.9 14 1.3" stroke="#0b0b0f" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+                <path d="M13 21c3.6-1 7.4-0.6 10.4 1" stroke="#0b0b0f" stroke-width="2" fill="none" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="name">Spotify</span>
+          </button>
         </div>
       </section>
 
-      <!-- Passo 2: login na origem -->
-      <section id="step-login" hidden>
-        <h2>2. Autorizar <span id="login-service"></span></h2>
-        <p>A página de autorização abriu numa janela da app. Se a fechaste sem terminar, basta abrir de novo.</p>
-        <div class="row">
-          <button id="do-login" type="button">Abrir autorização outra vez</button>
+      <!-- 2. autorização da origem -->
+      <section id="step-login" class="step" hidden>
+        <h2 class="step-heading">2. Autorizar <span id="login-service"></span></h2>
+        <p class="step-note">
+          Abriu-se a página de autorização do serviço numa janela da app.
+          Basta permitir o acesso — não é preciso escrever nenhum dado aqui.
+        </p>
+        <div class="actions">
+          <button id="do-login" class="button" type="button">Abrir autorização outra vez</button>
         </div>
       </section>
 
-      <!-- Passo 3: playlist de origem -->
-      <section id="step-source-playlists" hidden>
-        <h2>3. Escolhe a playlist</h2>
-        <div class="row">
-          <button id="reload-source-playlists" type="button">Atualizar lista</button>
+      <!-- 3. playlist de origem -->
+      <section id="step-source-playlists" class="step" hidden>
+        <h2 class="step-heading">3. Escolhe a playlist</h2>
+        <div class="actions">
+          <button id="reload-source-playlists" class="button" type="button">Atualizar lista</button>
         </div>
-        <ul id="source-playlists"></ul>
+        <ul id="source-playlists" class="playlist-list"></ul>
       </section>
 
-      <!-- Passo 4: destino -->
-      <section id="step-destination" hidden>
-        <h2>4. Para onde vai a música?</h2>
-        <div class="row">
-          <button data-destination="youtube" type="button">YouTube</button>
-          <button data-destination="spotify" type="button">Spotify</button>
+      <!-- 4. destino -->
+      <section id="step-destination" class="step" hidden>
+        <h2 class="step-heading">4. Para onde vai a música?</h2>
+        <div class="choices">
+          <button class="choice youtube" data-destination="youtube" type="button">
+            <span class="brand">
+              <svg width="34" height="24" viewBox="0 0 34 24" aria-hidden="true">
+                <rect x="0" y="2" width="34" height="20" rx="6" fill="#ff2d55"/>
+                <path d="M13.5 8 L23 12 L13.5 16 Z" fill="#0b0b0f"/>
+              </svg>
+            </span>
+            <span class="name">YouTube</span>
+          </button>
+
+          <button class="choice spotify" data-destination="spotify" type="button">
+            <span class="brand">
+              <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+                <circle cx="16" cy="16" r="15" fill="#1ed760"/>
+                <path d="M9 11.5c6-1.8 12.5-1.2 17 1.6" stroke="#0b0b0f" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+                <path d="M11 16.4c4.8-1.4 10-0.9 14 1.3" stroke="#0b0b0f" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+                <path d="M13 21c3.6-1 7.4-0.6 10.4 1" stroke="#0b0b0f" stroke-width="2" fill="none" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="name">Spotify</span>
+          </button>
         </div>
       </section>
 
-      <!-- Passo 5: login no destino -->
-      <section id="step-destination-login" hidden>
-        <h2>5. Autorizar <span id="destination-login-service"></span></h2>
-        <p>A página de autorização abriu numa janela da app. Se a fechaste sem terminar, basta abrir de novo.</p>
-        <div class="row">
-          <button id="do-destination-login" type="button">Abrir autorização outra vez</button>
+      <!-- 5. autorização do destino -->
+      <section id="step-destination-login" class="step" hidden>
+        <h2 class="step-heading">5. Autorizar <span id="destination-login-service"></span></h2>
+        <p class="step-note">
+          Mesmo processo: a página de autorização do destino abriu numa janela da app.
+        </p>
+        <div class="actions">
+          <button id="do-destination-login" class="button" type="button">Abrir autorização outra vez</button>
         </div>
       </section>
 
-      <!-- Passo 6: playlist de destino -->
-      <section id="step-target" hidden>
-        <h2>6. Onde escrever?</h2>
-        <div class="row">
-          <button id="target-new" type="button">Criar playlist nova</button>
-          <button id="target-old" type="button">Escolher playlist existente</button>
+      <!-- 6. onde escrever -->
+      <section id="step-target" class="step" hidden>
+        <h2 class="step-heading">6. Onde escrever?</h2>
+        <div class="choices">
+          <button id="target-new" class="choice" type="button">
+            <span class="brand">
+              <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+                <path d="M15 6 V24 M6 15 H24" stroke="#f2f5ff" stroke-width="2.6" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="name">Criar playlist nova</span>
+          </button>
+
+          <button id="target-old" class="choice" type="button">
+            <span class="brand">
+              <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+                <rect x="5" y="5" width="20" height="20" rx="6" fill="none" stroke="#f2f5ff" stroke-width="2.4"/>
+                <path d="M10 12 H20 M10 16 H18" stroke="#f2f5ff" stroke-width="2.2" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="name">Usar playlist existente</span>
+          </button>
         </div>
-        <ul id="target-playlists" hidden></ul>
+        <ul id="target-playlists" class="playlist-list" hidden></ul>
       </section>
 
-      <!-- Passo 7: transferir -->
-      <section id="step-run" hidden>
-        <h2>7. Transferir</h2>
-        <div class="row">
-          <label><input id="dry-run" type="checkbox" /> Só simular (não escreve nada)</label>
-          <button id="run" type="button">Iniciar transferência</button>
-          <button id="restart" type="button">Começar de novo</button>
+      <!-- 7. transferir -->
+      <section id="step-run" class="step" hidden>
+        <h2 class="step-heading">7. Transferir</h2>
+        <label class="toggle">
+          <input id="dry-run" type="checkbox" />
+          Só simular (não escreve nada)
+        </label>
+        <div class="actions">
+          <button id="run" class="button primary" type="button">Iniciar transferência</button>
+          <button id="restart" class="button" type="button">Começar de novo</button>
         </div>
-        <p id="progress"></p>
-        <p id="result"></p>
+        <p id="progress" class="progress"></p>
+        <p id="result" class="result"></p>
       </section>
+
+      <footer class="app-footer">
+        <span>YouTube</span>
+        <div class="equalizer" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <span>Spotify</span>
+      </footer>
     </main>
   </body>
 </html>
