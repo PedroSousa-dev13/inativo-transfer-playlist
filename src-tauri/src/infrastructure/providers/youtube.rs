@@ -1,6 +1,7 @@
 use crate::domain::entities::{Playlist, Track};
 use crate::domain::ports::{MusicProvider, TokenStore};
 use crate::infrastructure::oauth::{OAuthClient, OAuthConfig};
+use crate::infrastructure::providers::{pick_best, SearchHit};
 
 /// Configuração OAuth do YouTube, vinda de variáveis de ambiente.
 ///
@@ -104,20 +105,36 @@ impl<'a> YouTubeProvider<'a> {
             .map_err(|e| format!("resposta do YouTube inválida: {e}"))
     }
 
-    /// Procura o vídeo correspondente à faixa, para o poder adicionar.
-    async fn search_video(&self, track: &Track) -> Result<String, String> {
+    /// Procura o vídeo correspondente à faixa (título exato ganha ao primeiro).
+    async fn search_track_id(&self, track: &Track) -> Result<Option<String>, String> {
         let query = format!("{} {}", track.title, track.artist);
         let mut url = reqwest::Url::parse("https://www.googleapis.com/youtube/v3/search")
             .expect("URL de busca do YouTube é fixa");
         url.query_pairs_mut()
             .append_pair("part", "snippet")
             .append_pair("type", "video")
-            .append_pair("maxResults", "1")
+            // vários resultados para conseguir escolher o título certo
+            .append_pair("maxResults", "5")
             .append_pair("q", &query);
 
         let body = self.get(url.as_str()).await?;
 
-        parse_search(&body).ok_or_else(|| format!("vídeo não encontrado: {}", track.title))
+        Ok(pick_best(&parse_search(&body), &track.title).map(|hit| hit.id.clone()))
+    }
+
+    /// Adiciona um vídeo já resolvido a uma playlist.
+    async fn insert_video(&self, playlist_id: &str, video_id: &str) -> Result<(), String> {
+        self.post_json(
+            "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet",
+            &serde_json::json!({
+                "snippet": {
+                    "playlistId": playlist_id,
+                    "resourceId": {"kind": "youtube#video", "videoId": video_id}
+                }
+            }),
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -172,15 +189,29 @@ fn parse_tracks(body: &serde_json::Value) -> Result<Vec<Track>, String> {
         .collect()
 }
 
-fn parse_search(body: &serde_json::Value) -> Option<String> {
-    body.pointer("/items/0/id/videoId")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
+fn parse_search(body: &serde_json::Value) -> Vec<SearchHit> {
+    body.get("items")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.pointer("/id/videoId")?.as_str()?.to_string();
+                    let title = item.pointer("/snippet/title")?.as_str()?.to_string();
+                    Some(SearchHit { id, title })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl MusicProvider for YouTubeProvider<'_> {
     fn service_id(&self) -> &'static str {
         "youtube"
+    }
+
+    async fn resolve_track(&self, track: &Track) -> Result<Option<String>, String> {
+        self.search_track_id(track).await
     }
 
     async fn list_playlists(&self) -> Result<Vec<Playlist>, String> {
@@ -224,21 +255,20 @@ impl MusicProvider for YouTubeProvider<'_> {
         })
     }
 
-    /// Procura o vídeo correspondente e adiciona-o à playlist.
-    async fn add_track(&self, playlist_id: &str, track: &Track) -> Result<(), String> {
-        let video_id = self.search_video(track).await?;
+    /// Procura e adiciona cada faixa. O YouTube não aceita lotes: é uma de cada vez.
+    async fn add_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Vec<Result<(), String>> {
+        let mut outcomes = Vec::with_capacity(tracks.len());
 
-        self.post_json(
-            "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet",
-            &serde_json::json!({
-                "snippet": {
-                    "playlistId": playlist_id,
-                    "resourceId": {"kind": "youtube#video", "videoId": video_id}
-                }
-            }),
-        )
-        .await
-        .map(|_| ())
+        for track in tracks {
+            let outcome = match self.resolve_track(track).await {
+                Ok(Some(video_id)) => self.insert_video(playlist_id, &video_id).await,
+                Ok(None) => Err(format!("faixa não encontrada no YouTube: {}", track.title)),
+                Err(e) => Err(e),
+            };
+            outcomes.push(outcome);
+        }
+
+        outcomes
     }
 }
 
@@ -295,20 +325,27 @@ mod tests {
     }
 
     #[test]
-    fn le_video_id_do_primeiro_resultado() {
+    fn le_candidatos_da_busca() {
         let body: serde_json::Value = serde_json::from_str(
-            r#"{"items":[{"id":{"videoId":"dQw4w9WgXcQ"},"snippet":{"title":"x"}}]}"#,
+            r#"{"items":[
+                {"id":{"videoId":"abc"},"snippet":{"title":"Master of Puppets (Live)"}},
+                {"id":{"videoId":"dQw4w9WgXcQ"},"snippet":{"title":"Master of Puppets"}}
+            ]}"#,
         )
         .unwrap();
 
-        assert_eq!(parse_search(&body).as_deref(), Some("dQw4w9WgXcQ"));
+        let hits = parse_search(&body);
+
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[1].id, "dQw4w9WgXcQ");
+        assert_eq!(hits[1].title, "Master of Puppets");
     }
 
     #[test]
-    fn busca_sem_resultados_devolve_none() {
+    fn busca_sem_resultados_devolve_lista_vazia() {
         let body: serde_json::Value = serde_json::from_str(r#"{"items":[]}"#).unwrap();
 
-        assert_eq!(parse_search(&body), None);
+        assert!(parse_search(&body).is_empty());
     }
 
     #[test]

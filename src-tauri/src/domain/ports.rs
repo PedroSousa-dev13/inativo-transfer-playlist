@@ -17,7 +17,14 @@ pub trait MusicProvider {
 
     async fn create_playlist(&self, title: &str) -> Result<Playlist, String>;
 
-    async fn add_track(&self, playlist_id: &str, track: &Track) -> Result<(), String>;
+    /// Procura a faixa no catálogo do serviço. `None` = não encontrada.
+    async fn resolve_track(&self, track: &Track) -> Result<Option<String>, String>;
+
+    /// Adiciona as faixas (por esta ordem), em lotes quando o serviço permitir.
+    ///
+    /// Devolve um resultado por faixa, na mesma ordem — uma faixa que falha
+    /// não impede as restantes.
+    async fn add_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Vec<Result<(), String>>;
 }
 
 /// Porta: armazenamento seguro de tokens de acesso.

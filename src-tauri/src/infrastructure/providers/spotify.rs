@@ -1,6 +1,7 @@
 use crate::domain::entities::{Playlist, Track};
 use crate::domain::ports::{MusicProvider, TokenStore};
 use crate::infrastructure::oauth::{OAuthClient, OAuthConfig};
+use crate::infrastructure::providers::{pick_best, SearchHit};
 
 /// Configuração OAuth do Spotify, vinda de variáveis de ambiente.
 ///
@@ -141,11 +142,25 @@ fn search_query(track: &Track) -> String {
     format!("track:{} artist:{}", track.title, track.artist)
 }
 
-fn parse_search(body: &serde_json::Value) -> Option<String> {
-    body.pointer("/tracks/items/0/uri")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
+fn parse_search(body: &serde_json::Value) -> Vec<SearchHit> {
+    body.pointer("/tracks/items")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some(SearchHit {
+                        id: item.get("uri")?.as_str()?.to_string(),
+                        title: item.get("name")?.as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
+
+/// Limite da API: 100 URIs por pedido de adição.
+const ADD_BATCH_SIZE: usize = 100;
 
 fn parse_playlists(body: &serde_json::Value) -> Result<Vec<Playlist>, String> {
     let items = body
@@ -204,6 +219,10 @@ impl MusicProvider for SpotifyProvider<'_> {
         "spotify"
     }
 
+    async fn resolve_track(&self, track: &Track) -> Result<Option<String>, String> {
+        self.search_track(track).await
+    }
+
     async fn list_playlists(&self) -> Result<Vec<Playlist>, String> {
         let body = self
             .get("https://api.spotify.com/v1/me/playlists?limit=50")
@@ -224,32 +243,61 @@ impl MusicProvider for SpotifyProvider<'_> {
         self.create_playlist_for_user(title).await
     }
 
-    /// Procura a faixa na busca do Spotify e adiciona o primeiro resultado.
-    async fn add_track(&self, playlist_id: &str, track: &Track) -> Result<(), String> {
-        let uri = self.search_track(track).await?;
+    /// Procura e adiciona cada faixa, em lotes de 100 (limite da API).
+    ///
+    /// Devolve um resultado por faixa, na mesma ordem.
+    async fn add_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Vec<Result<(), String>> {
+        let mut outcomes: Vec<Result<(), String>> = Vec::with_capacity(tracks.len());
 
-        self.post_json(
-            &format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks"),
-            &serde_json::json!({"uris": [uri]}),
-        )
-        .await
-        .map(|_| ())
+        for batch in tracks.chunks(ADD_BATCH_SIZE) {
+            let mut uris: Vec<String> = Vec::new();
+            let mut batch_outcomes: Vec<Result<(), String>> = Vec::with_capacity(batch.len());
+
+            for track in batch {
+                match self.search_track(track).await {
+                    Ok(Some(uri)) => {
+                        uris.push(uri);
+                        batch_outcomes.push(Ok(()));
+                    }
+                    Ok(None) => batch_outcomes
+                        .push(Err(format!("faixa não encontrada: {}", track.title))),
+                    Err(e) => batch_outcomes.push(Err(e)),
+                }
+            }
+
+            if !uris.is_empty() {
+                let url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks");
+                if let Err(e) = self
+                    .post_json(&url, &serde_json::json!({"uris": uris}))
+                    .await
+                {
+                    // o lote falhou: falham apenas as faixas que iam neste pedido
+                    for outcome in batch_outcomes.iter_mut().filter(|o| o.is_ok()) {
+                        *outcome = Err(format!("lote rejeitado: {e}"));
+                    }
+                }
+            }
+
+            outcomes.extend(batch_outcomes);
+        }
+
+        outcomes
     }
 }
 
 impl SpotifyProvider<'_> {
-    async fn search_track(&self, track: &Track) -> Result<String, String> {
+    async fn search_track(&self, track: &Track) -> Result<Option<String>, String> {
         let mut url = reqwest::Url::parse("https://api.spotify.com/v1/search")
             .expect("URL de busca do Spotify é fixa");
         url.query_pairs_mut()
             .append_pair("q", &search_query(track))
             .append_pair("type", "track")
-            .append_pair("limit", "1");
+            // vários resultados para conseguir escolher o título certo
+            .append_pair("limit", "5");
 
         let body = self.get(url.as_str()).await?;
 
-        parse_search(&body)
-            .ok_or_else(|| format!("faixa não encontrada no Spotify: {}", track.title))
+        Ok(pick_best(&parse_search(&body), &track.title).map(|hit| hit.id.clone()))
     }
 }
 
@@ -272,23 +320,27 @@ mod tests {
     }
 
     #[test]
-    fn le_uri_do_primeiro_resultado() {
+    fn le_candidatos_da_busca() {
         let body: serde_json::Value = serde_json::from_str(
-            r#"{"tracks":{"items":[{"uri":"spotify:track:6DVClG7rbHIt0WSesBelzG"}]}}"#,
+            r#"{"tracks":{"items":[
+                {"uri":"spotify:track:1","name":"Master of Puppets (Live)"},
+                {"uri":"spotify:track:2","name":"Master of Puppets"}
+            ]}}"#,
         )
         .unwrap();
 
-        assert_eq!(
-            parse_search(&body).as_deref(),
-            Some("spotify:track:6DVClG7rbHIt0WSesBelzG")
-        );
+        let hits = parse_search(&body);
+
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[1].id, "spotify:track:2");
+        assert_eq!(hits[1].title, "Master of Puppets");
     }
 
     #[test]
-    fn busca_sem_resultados_devolve_none() {
+    fn busca_sem_resultados_devolve_lista_vazia() {
         let body: serde_json::Value = serde_json::from_str(r#"{"tracks":{"items":[]}}"#).unwrap();
 
-        assert_eq!(parse_search(&body), None);
+        assert!(parse_search(&body).is_empty());
     }
 
     #[test]

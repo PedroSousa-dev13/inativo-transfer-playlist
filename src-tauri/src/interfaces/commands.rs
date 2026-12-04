@@ -1,4 +1,4 @@
-use crate::application::transfer::{Destination, TransferPlaylist};
+use crate::application::transfer::{Destination, ProgressEvent, TransferOptions, TransferPlaylist};
 use crate::domain::entities::{Playlist, TransferResult};
 use crate::domain::ports::MusicProvider;
 use crate::infrastructure::oauth::authorize_in_webview;
@@ -81,12 +81,16 @@ pub async fn list_playlists(service: String) -> Result<Vec<Playlist>, String> {
 /// Transfere uma playlist entre dois serviços.
 ///
 /// `target_playlist_id` a `None` cria uma playlist nova no destino.
+/// `dry_run` a `true` não escreve nada — só diz o que aconteceria.
+/// O progresso vai para a UI pelo canal `on_progress`.
 #[tauri::command]
 pub async fn transfer_playlist(
     source: String,
     playlist_id: String,
     destination: String,
     target_playlist_id: Option<String>,
+    dry_run: bool,
+    on_progress: tauri::ipc::Channel<ProgressEvent>,
 ) -> Result<TransferResult, String> {
     let store = KeyringTokenStore;
 
@@ -98,19 +102,24 @@ pub async fn transfer_playlist(
         _ => Destination::New,
     };
 
+    let options = TransferOptions { dry_run };
+    let send_progress = |event: ProgressEvent| {
+        let _ = on_progress.send(event);
+    };
+
     match (source.as_str(), destination.as_str()) {
         ("youtube", "spotify") => {
             let from = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
             let to = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
             TransferPlaylist::new(&from, &to)
-                .execute(&playlist_id, target)
+                .execute(&playlist_id, target, &options, Some(&send_progress))
                 .await
         }
         ("spotify", "youtube") => {
             let from = SpotifyProvider::new(SpotifyConfig::from_env()?, &store);
             let to = YouTubeProvider::new(YouTubeConfig::from_env()?, &store);
             TransferPlaylist::new(&from, &to)
-                .execute(&playlist_id, target)
+                .execute(&playlist_id, target, &options, Some(&send_progress))
                 .await
         }
         _ => Err(format!("combinação não suportada: {source} → {destination}")),

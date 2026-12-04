@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, Channel } from "@tauri-apps/api/core";
 
 type Service = "youtube" | "spotify";
 
@@ -10,6 +10,13 @@ interface Playlist {
 interface TransferResult {
   added: string[];
   failed: string[];
+}
+
+/** Progresso enviado pelo backend, faixa a faixa. */
+interface Progress {
+  done: number;
+  total: number;
+  title: string;
 }
 
 /** Estado do assistente de transferência. */
@@ -138,24 +145,36 @@ async function showExistingTargets() {
 async function runTransfer() {
   show("step-run");
   const result = document.querySelector("#result")!;
-  result.textContent = "a transferir…";
+  const progress = document.querySelector("#progress")!;
+  const simulate = document.querySelector<HTMLInputElement>("#dry-run")!.checked;
+  progress.textContent = "";
+  result.textContent = simulate ? "a simular…" : "a transferir…";
+
+  // progresso ao vivo, faixa a faixa
+  const channel = new Channel<Progress>();
+  channel.onmessage = (event) => {
+    progress.textContent = `${event.done}/${event.total} — ${event.title}`;
+  };
 
   try {
     const summary = await invoke<TransferResult>("transfer_playlist", {
       source: wizard.source,
       playlistId: wizard.playlist!.id,
       destination: wizard.destination,
-      // `undefined` = o backend cria playlist nova com o nome da origem
+      // `null` = o backend cria playlist nova com o nome da origem
       targetPlaylistId: wizard.targetPlaylistId ?? null,
+      dryRun: simulate,
+      onProgress: channel,
     });
 
     const target = wizard.target?.title ?? "playlist nova";
+    const verb = simulate ? "seriam adicionadas" : "adicionadas";
     result.textContent =
-      `${summary.added.length} adicionadas em ${target}` +
+      `${summary.added.length} ${verb} em ${target}` +
       (summary.failed.length
         ? `, ${summary.failed.length} falhadas: ${summary.failed.join("; ")}`
         : "");
-    setStatus("transferência concluída");
+    setStatus(simulate ? "simulação concluída" : "transferência concluída");
   } catch (error) {
     result.textContent = `transferência falhou: ${error}`;
     setStatus("transferência falhou");
