@@ -72,19 +72,29 @@ function renderPlaylistChoice(
   );
 }
 
-/** Passo 2 e 5: login com sessão de 7 dias. */
-async function ensureLogin(service: Service): Promise<boolean> {
+/** `true` se há sessão válida; ignora erros (tratados a seguir). */
+async function hasSession(service: Service): Promise<boolean> {
   try {
-    if (await invoke<boolean>("authorized", { service })) {
-      return true;
-    }
-    show("step-login");
-    setStatus("é preciso autorizar — falta configurar o .env ou a sessão expirou");
-  } catch (error) {
-    show("step-login");
-    setStatus(`não foi possível verificar a sessão: ${error}`);
+    return await invoke<boolean>("authorized", { service });
+  } catch {
+    return false;
   }
-  return false;
+}
+
+/**
+ * Passo 2 e 5: escolher a plataforma redireciona logo para a página de
+ * autorização do serviço. Se não houver sessão (ou o utilizador cancelar),
+ * fica o botão "Autorizar" para tentar de novo.
+ */
+async function ensureLogin(service: Service): Promise<boolean> {
+  if (await hasSession(service)) {
+    return true;
+  }
+
+  show(service === wizard.source ? "step-login" : "step-destination-login");
+  await doLogin(service);
+
+  return await hasSession(service);
 }
 
 async function doLogin(service: Service) {
@@ -93,8 +103,9 @@ async function doLogin(service: Service) {
     setStatus(await invoke<string>("sign_in", { service }));
     await afterLogin(service);
   } catch (error) {
-    setStatus(`autorização falhou: ${error}`);
-    show("step-login");
+    // sem .env ou sessão negada: fica no passo de login com o motivo
+    setStatus(`autorização não iniciada: ${error}`);
+    show(service === wizard.source ? "step-login" : "step-destination-login");
   }
 }
 
@@ -218,7 +229,7 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // passo 4
+  // passo 4: escolher o destino também redireciona para a autorização
   for (const el of document.querySelectorAll<HTMLButtonElement>("[data-destination]")) {
     el.addEventListener("click", async () => {
       wizard.destination = el.dataset.destination as Service;
@@ -229,17 +240,7 @@ window.addEventListener("DOMContentLoaded", () => {
         "#destination-login-service",
       )!.textContent = fill(wizard.destination);
 
-      try {
-        if (await invoke<boolean>("authorized", { service: wizard.destination })) {
-          await showTargetStep();
-        } else {
-          show("step-destination-login");
-          setStatus("é preciso autorizar o destino");
-        }
-      } catch (error) {
-        show("step-destination-login");
-        setStatus(`não foi possível verificar a sessão: ${error}`);
-      }
+      await ensureLogin(wizard.destination);
     });
   }
 
