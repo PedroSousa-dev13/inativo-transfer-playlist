@@ -50,15 +50,15 @@ mod tests {
             hit("spotify:track:2", "Master of Puppets"),
         ];
 
-        assert_eq!(pick_best(&hits, "master of puppets").unwrap().id, "spotify:track:2");
+        assert_eq!(
+            pick_best(&hits, "master of puppets").unwrap().id,
+            "spotify:track:2"
+        );
     }
 
     #[test]
     fn sem_exato_fica_o_primeiro() {
-        let hits = vec![
-            hit("a", "Música ao Vivo"),
-            hit("b", "Outra"),
-        ];
+        let hits = vec![hit("a", "Música ao Vivo"), hit("b", "Outra")];
 
         assert_eq!(pick_best(&hits, "Música").unwrap().id, "a");
     }

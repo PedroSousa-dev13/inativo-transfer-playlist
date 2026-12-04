@@ -59,10 +59,7 @@ impl<'a> OAuthClient<'a> {
         if pairs.iter().any(|(k, _)| k == "error") {
             return None;
         }
-        pairs
-            .into_iter()
-            .find(|(k, _)| k == "code")
-            .map(|(_, v)| v)
+        pairs.into_iter().find(|(k, _)| k == "code").map(|(_, v)| v)
     }
 
     /// Troca o código por tokens e guarda o refresh token no keyring.
@@ -80,7 +77,11 @@ impl<'a> OAuthClient<'a> {
         let access = token_string(&body, "access_token")?;
         // a data de autorização só conta a partir do consentimento, não das renovações
         self.store
-            .set(self.config.service, "authorized_at", &now_secs().to_string())
+            .set(
+                self.config.service,
+                "authorized_at",
+                &now_secs().to_string(),
+            )
             .map_err(|e| format!("não foi possível guardar a data de autorização: {e}"))?;
         self.save_tokens(&body);
         Ok(access)
@@ -155,7 +156,10 @@ impl<'a> OAuthClient<'a> {
 
     fn save_tokens(&self, body: &serde_json::Value) {
         if let Some(refresh) = body.get("refresh_token").and_then(|v| v.as_str()) {
-            match self.store.set(self.config.service, "refresh_token", refresh) {
+            match self
+                .store
+                .set(self.config.service, "refresh_token", refresh)
+            {
                 Ok(()) => {}
                 Err(e) => eprintln!("não foi possível guardar o refresh token: {e}"),
             }
@@ -169,7 +173,10 @@ impl<'a> OAuthClient<'a> {
 
         // expiração: agora + expires_in - 60s de margem
         let expires_at = now_secs()
-            + body.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(3600)
+            + body
+                .get("expires_in")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(3600)
             - 60;
         match self
             .store
@@ -310,8 +317,7 @@ mod tests {
 
     #[test]
     fn extrai_codigo_do_redirect() {
-        let url =
-            "http://127.0.0.1:8914/callback?code=4/P7q7W0a&scope=email%20https://www.googleapis.com/auth/youtube.readonly";
+        let url = "http://127.0.0.1:8914/callback?code=4/P7q7W0a&scope=email%20https://www.googleapis.com/auth/youtube.readonly";
         assert_eq!(OAuthClient::extract_code(url).as_deref(), Some("4/P7q7W0a"));
     }
 

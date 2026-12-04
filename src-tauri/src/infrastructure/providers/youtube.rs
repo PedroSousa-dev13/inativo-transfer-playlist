@@ -1,7 +1,7 @@
 use crate::domain::entities::{Playlist, Track};
 use crate::domain::ports::{MusicProvider, TokenStore};
 use crate::infrastructure::oauth::{OAuthClient, OAuthConfig};
-use crate::infrastructure::providers::{pick_best, SearchHit};
+use crate::infrastructure::providers::{SearchHit, pick_best};
 
 /// Configuração OAuth do YouTube, vinda de variáveis de ambiente.
 ///
@@ -251,7 +251,12 @@ impl MusicProvider for YouTubeProvider<'_> {
     }
 
     async fn track_ids(&self, playlist_id: &str) -> Result<Vec<String>, String> {
-        Ok(self.tracks(playlist_id).await?.into_iter().map(|t| t.id).collect())
+        Ok(self
+            .tracks(playlist_id)
+            .await?
+            .into_iter()
+            .map(|t| t.id)
+            .collect())
     }
 
     async fn create_playlist(&self, title: &str) -> Result<Playlist, String> {

@@ -38,12 +38,18 @@ impl MemoryTokenStore {
 
 impl TokenStore for MemoryTokenStore {
     fn get(&self, service: &str, key: &str) -> Result<Option<String>, String> {
-        let guard = self.0.lock().map_err(|_| "token store bloqueado".to_string())?;
+        let guard = self
+            .0
+            .lock()
+            .map_err(|_| "token store bloqueado".to_string())?;
         Ok(guard.get(&format!("{service}:{key}")).cloned())
     }
 
     fn set(&self, service: &str, key: &str, value: &str) -> Result<(), String> {
-        let mut guard = self.0.lock().map_err(|_| "token store bloqueado".to_string())?;
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| "token store bloqueado".to_string())?;
         guard.insert(format!("{service}:{key}"), value.to_string());
         Ok(())
     }

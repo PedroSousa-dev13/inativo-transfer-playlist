@@ -228,7 +228,11 @@ mod tests {
         async fn track_ids(&self, _playlist_id: &str) -> Result<Vec<String>, String> {
             Ok(self.existing.clone())
         }
-        async fn add_resolved(&self, _playlist_id: &str, ids: &[String]) -> Vec<Result<(), String>> {
+        async fn add_resolved(
+            &self,
+            _playlist_id: &str,
+            ids: &[String],
+        ) -> Vec<Result<(), String>> {
             self.add_calls.set(self.add_calls.get() + 1);
             let first_attempt = self.add_calls.get() <= 1;
 
@@ -412,11 +416,7 @@ mod tests {
 
         let source = source_with(
             vec![playlist("p1", "playlist")],
-            vec![
-                track("t1", "Um"),
-                track("t2", "Dois"),
-                track("t3", "Três"),
-            ],
+            vec![track("t1", "Um"), track("t2", "Dois"), track("t3", "Três")],
         );
         let destination = destination();
 
@@ -439,7 +439,9 @@ mod tests {
     #[tokio::test]
     async fn faixa_ja_no_destino_nao_e_duplicada() {
         let mut destination = destination();
-        destination.playlists.push(playlist("destino-1", "já existente"));
+        destination
+            .playlists
+            .push(playlist("destino-1", "já existente"));
         destination.existing.push("serviço://faixa/t1".to_string());
 
         let source = source_with(

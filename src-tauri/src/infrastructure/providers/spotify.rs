@@ -1,7 +1,7 @@
 use crate::domain::entities::{Playlist, Track};
 use crate::domain::ports::{MusicProvider, TokenStore};
 use crate::infrastructure::oauth::{OAuthClient, OAuthConfig};
-use crate::infrastructure::providers::{pick_best, SearchHit};
+use crate::infrastructure::providers::{SearchHit, pick_best};
 
 /// Configuração OAuth do Spotify, vinda de variáveis de ambiente.
 ///
@@ -235,7 +235,8 @@ impl MusicProvider for SpotifyProvider<'_> {
 
     async fn tracks(&self, playlist_id: &str) -> Result<Vec<Track>, String> {
         // o Spotify pagina pelo campo `next` até deixar de haver página
-        let mut url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks?limit=100");
+        let mut url =
+            format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks?limit=100");
         let mut tracks = Vec::new();
 
         for _ in 0..MAX_PAGES {
@@ -251,7 +252,12 @@ impl MusicProvider for SpotifyProvider<'_> {
     }
 
     async fn track_ids(&self, playlist_id: &str) -> Result<Vec<String>, String> {
-        Ok(self.tracks(playlist_id).await?.into_iter().map(|t| t.id).collect())
+        Ok(self
+            .tracks(playlist_id)
+            .await?
+            .into_iter()
+            .map(|t| t.id)
+            .collect())
     }
 
     async fn create_playlist(&self, title: &str) -> Result<Playlist, String> {

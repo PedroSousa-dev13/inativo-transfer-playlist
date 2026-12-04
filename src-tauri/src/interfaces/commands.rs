@@ -122,6 +122,8 @@ pub async fn transfer_playlist(
                 .execute(&playlist_id, target, &options, Some(&send_progress))
                 .await
         }
-        _ => Err(format!("combinação não suportada: {source} → {destination}")),
+        _ => Err(format!(
+            "combinação não suportada: {source} → {destination}"
+        )),
     }
 }
