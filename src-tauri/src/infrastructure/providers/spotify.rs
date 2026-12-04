@@ -25,7 +25,7 @@ fn required(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} não está definida (ver .env.example)"))
 }
 
-/// Destino da Fase 1: escreve no Spotify e resolve faixas pelo nome.
+/// Spotify serve de origem (leitura) e de destino (escrita).
 pub struct SpotifyProvider<'a> {
     oauth: OAuthClient<'a>,
 }
@@ -41,10 +41,10 @@ impl<'a> SpotifyProvider<'a> {
                     client_id: config.client_id,
                     client_secret: config.client_secret,
                     redirect_uri: config.redirect_uri,
-                    // escrita e identificação do utilizador.
-                    // shortcut: leitura (Fase 2, Spotify como origem) exige
-                    // `playlist-read-private`, a acrescentar nessa fase.
-                    scope: "playlist-mod-private playlist-mod-public user-read-private"
+                    // escrita, leitura e identificação do utilizador.
+                    // shortcut: mudar de escopos obriga o utilizador a
+                    // reautorizar a app (novo consentimento).
+                    scope: "playlist-mod-private playlist-mod-public playlist-read-private user-read-private"
                         .to_string(),
                 },
                 store,
@@ -143,19 +143,77 @@ fn parse_search(body: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn parse_playlists(body: &serde_json::Value) -> Result<Vec<Playlist>, String> {
+    let items = body
+        .get("items")
+        .and_then(|v| v.as_array())
+        .ok_or("resposta sem items")?;
+
+    items
+        .iter()
+        .map(|item| {
+            Ok(Playlist {
+                id: item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("resposta com playlist sem id")?
+                    .to_string(),
+                title: item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(sem nome)")
+                    .to_string(),
+            })
+        })
+        .collect()
+}
+
+fn parse_tracks(body: &serde_json::Value) -> Result<Vec<Track>, String> {
+    let items = body
+        .get("items")
+        .and_then(|v| v.as_array())
+        .ok_or("resposta sem items")?;
+
+    items
+        .iter()
+        .filter_map(|item| {
+            let track = item.get("track")?;
+            let title = track.get("name")?.as_str()?;
+            // primeiro artista é o mais representativo da faixa
+            let artist = track
+                .pointer("/artists/0/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Spotify")
+                .to_string();
+
+            Some(Ok(Track {
+                id: track.get("id")?.as_str()?.to_string(),
+                title: title.to_string(),
+                artist,
+            }))
+        })
+        .collect()
+}
+
 impl MusicProvider for SpotifyProvider<'_> {
     fn service_id(&self) -> &'static str {
         "spotify"
     }
 
-    /// Leitura ainda não precisa de scopes próprios: só existe para completar a porta.
     async fn list_playlists(&self) -> Result<Vec<Playlist>, String> {
-        // shortcut: listagem de playlists chega na Fase 2 (Spotify como origem)
-        Err("leitura no Spotify ainda não implementada (Fase 2)".to_string())
+        let body = self
+            .get("https://api.spotify.com/v1/me/playlists?limit=50")
+            .await?;
+        parse_playlists(&body)
     }
 
-    async fn tracks(&self, _playlist_id: &str) -> Result<Vec<Track>, String> {
-        Err("leitura no Spotify ainda não implementada (Fase 2)".to_string())
+    async fn tracks(&self, playlist_id: &str) -> Result<Vec<Track>, String> {
+        let body = self
+            .get(&format!(
+                "https://api.spotify.com/v1/playlists/{playlist_id}/tracks"
+            ))
+            .await?;
+        parse_tracks(&body)
     }
 
     async fn create_playlist(&self, title: &str) -> Result<Playlist, String> {
@@ -165,11 +223,10 @@ impl MusicProvider for SpotifyProvider<'_> {
     /// Procura a faixa na busca do Spotify e adiciona o primeiro resultado.
     async fn add_track(&self, playlist_id: &str, track: &Track) -> Result<(), String> {
         let uri = self.search_track(track).await?;
-        let body = serde_json::json!({"uris": [uri]});
 
         self.post_json(
             &format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks"),
-            &body,
+            &serde_json::json!({"uris": [uri]}),
         )
         .await
         .map(|_| ())
@@ -187,18 +244,18 @@ impl SpotifyProvider<'_> {
 
         let body = self.get(url.as_str()).await?;
 
-        parse_search(&body).ok_or_else(|| format!("faixa não encontrada no Spotify: {}", track.title))
+        parse_search(&body)
+            .ok_or_else(|| format!("faixa não encontrada no Spotify: {}", track.title))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::entities::Track;
 
     fn track(title: &str, artist: &str) -> Track {
         Track {
-            id: "yt-1".into(),
+            id: "sp-1".into(),
             title: title.into(),
             artist: artist.into(),
         }
@@ -228,5 +285,49 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(r#"{"tracks":{"items":[]}}"#).unwrap();
 
         assert_eq!(parse_search(&body), None);
+    }
+
+    #[test]
+    fn le_playlists_do_utilizador() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"items":[
+                {"id":"37i9dQZF1DXcBWIGoYBM5M","name":"Today's Top Hits"},
+                {"id":"1sB2xYyXKbmSaOnlCrgkmR","name":"Metal"}
+            ]}"#,
+        )
+        .unwrap();
+
+        let playlists = parse_playlists(&body).unwrap();
+
+        assert_eq!(playlists.len(), 2);
+        assert_eq!(playlists[0].id, "37i9dQZF1DXcBWIGoYBM5M");
+        assert_eq!(playlists[1].title, "Metal");
+    }
+
+    #[test]
+    fn le_faixas_com_o_primeiro_artista() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"items":[
+                {"track":{"id":"6DVClG7rbHIt0WSesBelzG","name":"Master of Puppets",
+                 "artists":[{"name":"Metallica"},{"name":"Outro"}]}},
+                {"track":null}
+            ]}"#,
+        )
+        .unwrap();
+
+        let tracks = parse_tracks(&body).unwrap();
+
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "6DVClG7rbHIt0WSesBelzG");
+        assert_eq!(tracks[0].title, "Master of Puppets");
+        assert_eq!(tracks[0].artist, "Metallica");
+    }
+
+    #[test]
+    fn resposta_sem_items_devolve_erro() {
+        let body: serde_json::Value = serde_json::from_str(r#"{"error":"nope"}"#).unwrap();
+
+        assert!(parse_playlists(&body).is_err());
+        assert!(parse_tracks(&body).is_err());
     }
 }

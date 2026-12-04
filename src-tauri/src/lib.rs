@@ -20,7 +20,9 @@ pub fn run() {
             interfaces::commands::youtube_sign_in,
             interfaces::commands::youtube_playlists,
             interfaces::commands::spotify_sign_in,
-            interfaces::commands::transfer_playlist
+            interfaces::commands::spotify_playlists,
+            interfaces::commands::transfer_playlist,
+            interfaces::commands::transfer_playlist_back
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

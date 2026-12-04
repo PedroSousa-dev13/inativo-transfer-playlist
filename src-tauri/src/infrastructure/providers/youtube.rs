@@ -25,10 +25,7 @@ fn required(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} não está definida (ver .env.example)"))
 }
 
-/// Provider de leitura do YouTube (Fase 1: YouTube → Spotify).
-///
-/// Escrita (`create_playlist`/`add_track`) fica para a Fase 2, quando o
-/// Spotify passar a ser a origem — por isso devolve erro explícito.
+/// YouTube serve de origem (leitura) e de destino (escrita).
 pub struct YouTubeProvider<'a> {
     oauth: OAuthClient<'a>,
 }
@@ -44,19 +41,20 @@ impl<'a> YouTubeProvider<'a> {
                     client_id: config.client_id,
                     client_secret: config.client_secret,
                     redirect_uri: config.redirect_uri,
-                    scope: "https://www.googleapis.com/auth/youtube.readonly".to_string(),
+                    // `force-ssl` cobre leitura e escrita de playlists.
+                    // shortcut: mudar de escopos obriga o utilizador a
+                    // reautorizar a app (novo consentimento).
+                    scope: "https://www.googleapis.com/auth/youtube.force-ssl".to_string(),
                 },
                 store,
             ),
         }
     }
 
-    /// URL de consentimento, para a camada `interfaces` abrir na webview.
     pub fn auth_url(&self) -> String {
         self.oauth.auth_url()
     }
 
-    /// URI de redirect configurada (usada pela webview para saber quando terminou).
     pub fn redirect_uri(&self) -> &str {
         self.oauth.redirect_uri()
     }
@@ -65,25 +63,57 @@ impl<'a> YouTubeProvider<'a> {
         self.oauth.exchange_code(code).await.map(|_| ())
     }
 
-    /// Token pronto a usar; `None` = é preciso autorizar primeiro.
-    pub async fn token(&self) -> Result<Option<String>, String> {
-        self.oauth.access_token().await
+    /// URL de consentimento, para a camada `interfaces` abrir na webview.
+    async fn token(&self) -> Result<String, String> {
+        self.oauth
+            .access_token()
+            .await?
+            .ok_or_else(|| "sessão não iniciada no YouTube".to_string())
     }
 
-    async fn get_json(&self, url: &str) -> Result<serde_json::Value, String> {
-        let Some(token) = self.oauth.access_token().await? else {
-            return Err("sessão não iniciada no YouTube".to_string());
-        };
-
+    async fn get(&self, url: &str) -> Result<serde_json::Value, String> {
         reqwest::Client::new()
             .get(url)
-            .bearer_auth(token)
+            .bearer_auth(self.token().await?)
             .send()
             .await
             .map_err(|e| format!("pedido ao YouTube falhou: {e}"))?
             .json()
             .await
             .map_err(|e| format!("resposta do YouTube inválida: {e}"))
+    }
+
+    async fn post_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        reqwest::Client::new()
+            .post(url)
+            .bearer_auth(self.token().await?)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("pedido ao YouTube falhou: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("resposta do YouTube inválida: {e}"))
+    }
+
+    /// Procura o vídeo correspondente à faixa, para o poder adicionar.
+    async fn search_video(&self, track: &Track) -> Result<String, String> {
+        let query = format!("{} {}", track.title, track.artist);
+        let mut url = reqwest::Url::parse("https://www.googleapis.com/youtube/v3/search")
+            .expect("URL de busca do YouTube é fixa");
+        url.query_pairs_mut()
+            .append_pair("part", "snippet")
+            .append_pair("type", "video")
+            .append_pair("maxResults", "1")
+            .append_pair("q", &query);
+
+        let body = self.get(url.as_str()).await?;
+
+        parse_search(&body).ok_or_else(|| format!("vídeo não encontrado: {}", track.title))
     }
 }
 
@@ -138,6 +168,12 @@ fn parse_tracks(body: &serde_json::Value) -> Result<Vec<Track>, String> {
         .collect()
 }
 
+fn parse_search(body: &serde_json::Value) -> Option<String> {
+    body.pointer("/items/0/id/videoId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
 impl MusicProvider for YouTubeProvider<'_> {
     fn service_id(&self) -> &'static str {
         "youtube"
@@ -145,27 +181,60 @@ impl MusicProvider for YouTubeProvider<'_> {
 
     async fn list_playlists(&self) -> Result<Vec<Playlist>, String> {
         let body = self
-            .get_json("https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true")
+            .get("https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true")
             .await?;
         parse_playlists(&body)
     }
 
     async fn tracks(&self, playlist_id: &str) -> Result<Vec<Track>, String> {
         let body = self
-            .get_json(&format!(
+            .get(&format!(
                 "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId={playlist_id}"
             ))
             .await?;
         parse_tracks(&body)
     }
 
-    async fn create_playlist(&self, _title: &str) -> Result<Playlist, String> {
-        // shortcut: escrita no YouTube fica para a Fase 2 (Spotify → YouTube)
-        Err("escrita no YouTube ainda não implementada (Fase 2)".to_string())
+    async fn create_playlist(&self, title: &str) -> Result<Playlist, String> {
+        let created = self
+            .post_json(
+                "https://www.googleapis.com/youtube/v3/playlists?part=snippet,status",
+                &serde_json::json!({
+                    "snippet": {"title": title},
+                    "status": {"privacyStatus": "private"}
+                }),
+            )
+            .await?;
+
+        Ok(Playlist {
+            id: created
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("resposta do YouTube sem id de playlist")?
+                .to_string(),
+            title: created
+                .pointer("/snippet/title")
+                .and_then(|v| v.as_str())
+                .unwrap_or(title)
+                .to_string(),
+        })
     }
 
-    async fn add_track(&self, _playlist_id: &str, _track: &Track) -> Result<(), String> {
-        Err("escrita no YouTube ainda não implementada (Fase 2)".to_string())
+    /// Procura o vídeo correspondente e adiciona-o à playlist.
+    async fn add_track(&self, playlist_id: &str, track: &Track) -> Result<(), String> {
+        let video_id = self.search_video(track).await?;
+
+        self.post_json(
+            "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet",
+            &serde_json::json!({
+                "snippet": {
+                    "playlistId": playlist_id,
+                    "resourceId": {"kind": "youtube#video", "videoId": video_id}
+                }
+            }),
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -206,10 +275,9 @@ mod tests {
             r#"{"items":[
                 {"snippet":{
                     "title":"Master of Puppets",
-                    "videoOwnerChannelTitle":"Metallica",
-                    "publishedAt":"2020-01-01T00:00:00Z"
+                    "videoOwnerChannelTitle":"Metallica"
                 },
-                "contentDetails":{"videoId":"dQw4w9WgXcQ","videoPublishedAt":"2009-10-25T00:00:00Z"}}
+                "contentDetails":{"videoId":"dQw4w9WgXcQ"}}
             ]}"#,
         )
         .unwrap();
@@ -220,6 +288,23 @@ mod tests {
         assert_eq!(tracks[0].id, "dQw4w9WgXcQ");
         assert_eq!(tracks[0].title, "Master of Puppets");
         assert_eq!(tracks[0].artist, "Metallica");
+    }
+
+    #[test]
+    fn le_video_id_do_primeiro_resultado() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"items":[{"id":{"videoId":"dQw4w9WgXcQ"},"snippet":{"title":"x"}}]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(parse_search(&body).as_deref(), Some("dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    fn busca_sem_resultados_devolve_none() {
+        let body: serde_json::Value = serde_json::from_str(r#"{"items":[]}"#).unwrap();
+
+        assert_eq!(parse_search(&body), None);
     }
 
     #[test]
